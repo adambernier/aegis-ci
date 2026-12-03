@@ -1,3 +1,4 @@
+use std::cmp::Ordering;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
@@ -383,23 +384,28 @@ pub async fn audit_components(
     )
     .await;
 
-    // 4. Build normalized findings enriched with CISA KEV, RECENT urgency, and fixed versions.
+    // 4. Deduplicate mirror advisories (e.g. GHSA + RUSTSEC/PYSEC sharing a CVE alias)
+    //    and build normalized findings enriched with KEV, RECENT urgency, and upgrade versions.
     let now = Utc::now();
     for ((_, comps), vuln_ids) in grouped.iter().zip(matches_per_group.into_iter()) {
         if vuln_ids.is_empty() {
             continue;
         }
+        let mut unique_ids = Vec::new();
         let mut seen_ids = HashSet::new();
-        for vuln_id in vuln_ids {
-            if !seen_ids.insert(vuln_id.clone()) {
-                continue;
+        for id in vuln_ids {
+            if seen_ids.insert(id.clone()) {
+                unique_ids.push(id);
             }
-            let detail = hydrated.get(&vuln_id);
+        }
+
+        let clusters = cluster_advisories(&unique_ids, &hydrated);
+        for cluster in clusters {
             for comp in comps {
-                result.findings.push(build_cve_finding(
+                result.findings.push(build_merged_cve_finding(
                     comp,
-                    &vuln_id,
-                    detail,
+                    &cluster,
+                    &hydrated,
                     kev,
                     now,
                     config.recent_days,
@@ -466,37 +472,155 @@ async fn hydrate_vulns(
     map
 }
 
-fn build_cve_finding(
+/// Group OSV advisory IDs that represent the same underlying vulnerability
+/// (via shared CVE aliases or mutual alias cross-references).
+fn cluster_advisories(
+    vuln_ids: &[String],
+    hydrated: &HashMap<String, OsvVulnDetail>,
+) -> Vec<Vec<String>> {
+    let identity_sets: Vec<HashSet<String>> = vuln_ids
+        .iter()
+        .map(|id| {
+            let mut set = HashSet::new();
+            set.insert(id.to_ascii_uppercase());
+            if let Some(detail) = hydrated.get(id) {
+                for alias in &detail.aliases {
+                    set.insert(alias.to_ascii_uppercase());
+                }
+            }
+            set
+        })
+        .collect();
+
+    let n = vuln_ids.len();
+    let mut visited = vec![false; n];
+    let mut clusters = Vec::new();
+
+    for i in 0..n {
+        if visited[i] {
+            continue;
+        }
+        visited[i] = true;
+        let mut cluster_indices = vec![i];
+        let mut queue = vec![i];
+
+        while let Some(cur) = queue.pop() {
+            for j in 0..n {
+                if !visited[j] && !identity_sets[cur].is_disjoint(&identity_sets[j]) {
+                    visited[j] = true;
+                    cluster_indices.push(j);
+                    queue.push(j);
+                }
+            }
+        }
+
+        cluster_indices.sort_unstable();
+        clusters.push(
+            cluster_indices
+                .into_iter()
+                .map(|idx| vuln_ids[idx].clone())
+                .collect(),
+        );
+    }
+
+    clusters
+}
+
+fn build_merged_cve_finding(
     comp: &Component,
-    vuln_id: &str,
-    detail: Option<&OsvVulnDetail>,
+    cluster_ids: &[String],
+    hydrated: &HashMap<String, OsvVulnDetail>,
     kev: &KevCatalog,
     now: DateTime<Utc>,
     recent_days: u64,
 ) -> Finding {
-    let aliases: Vec<String> = detail.map(|d| d.aliases.clone()).unwrap_or_default();
+    // Pick the best primary advisory ID: highest base severity first, then non-empty summary,
+    // then deterministic preference (GHSA -> RUSTSEC/PYSEC/GO -> lexicographical).
+    let primary_id = cluster_ids
+        .iter()
+        .max_by(|a, b| {
+            let da = hydrated.get(*a);
+            let db = hydrated.get(*b);
+            let sa = da.and_then(extract_advisory_severity);
+            let sb = db.and_then(extract_advisory_severity);
+            let has_sum_a = da
+                .and_then(|d| d.summary.as_deref())
+                .is_some_and(|s| !s.trim().is_empty());
+            let has_sum_b = db
+                .and_then(|d| d.summary.as_deref())
+                .is_some_and(|s| !s.trim().is_empty());
+            sa.cmp(&sb)
+                .then_with(|| has_sum_a.cmp(&has_sum_b))
+                .then_with(|| advisory_source_rank(a).cmp(&advisory_source_rank(b)))
+                .then_with(|| b.cmp(a))
+        })
+        .expect("cluster_ids is non-empty");
 
-    let mut cve_ids: Vec<String> = Vec::new();
-    if vuln_id.to_ascii_uppercase().starts_with("CVE-") {
-        cve_ids.push(vuln_id.to_ascii_uppercase());
-    }
-    for alias in &aliases {
-        let upper = alias.to_ascii_uppercase();
-        if upper.starts_with("CVE-") && !cve_ids.contains(&upper) {
-            cve_ids.push(upper);
+    let related_ids: Vec<String> = cluster_ids
+        .iter()
+        .filter(|id| *id != primary_id)
+        .cloned()
+        .collect();
+
+    let mut all_aliases: BTreeSet<String> = BTreeSet::new();
+    let mut cve_ids: BTreeSet<String> = BTreeSet::new();
+    let mut all_fixed: BTreeSet<String> = BTreeSet::new();
+    let mut max_base_severity: Option<Severity> = None;
+    let mut earliest_published: Option<DateTime<Utc>> = None;
+    let mut all_informational = true;
+    let mut informational_kind: Option<&'static str> = None;
+
+    for id in cluster_ids {
+        if id.to_ascii_uppercase().starts_with("CVE-") {
+            cve_ids.insert(id.to_ascii_uppercase());
+        }
+        if id != primary_id {
+            all_aliases.insert(id.clone());
+        }
+        if let Some(detail) = hydrated.get(id) {
+            for alias in &detail.aliases {
+                all_aliases.insert(alias.clone());
+                let upper = alias.to_ascii_uppercase();
+                if upper.starts_with("CVE-") {
+                    cve_ids.insert(upper);
+                }
+            }
+            if let Some(sev) = extract_advisory_severity(detail) {
+                max_base_severity = Some(max_base_severity.map_or(sev, |cur| cur.max(sev)));
+            }
+            if let Some(info) = detect_informational_kind(detail) {
+                informational_kind.get_or_insert(info);
+            } else {
+                all_informational = false;
+            }
+            if let Some(pub_dt) = detail
+                .published
+                .as_deref()
+                .and_then(|raw| DateTime::parse_from_rfc3339(raw).ok())
+                .map(|dt| dt.with_timezone(&Utc))
+            {
+                earliest_published = Some(match earliest_published {
+                    Some(cur) => cur.min(pub_dt),
+                    None => pub_dt,
+                });
+            }
+            for ver in extract_fixed_versions(detail, comp) {
+                all_fixed.insert(ver);
+            }
+        } else {
+            all_informational = false;
         }
     }
 
-    let kev_entry = cve_ids.iter().find_map(|cve| kev.get(cve));
-    let published_dt = detail
-        .and_then(|d| d.published.as_deref())
-        .and_then(|raw| DateTime::parse_from_rfc3339(raw).ok())
-        .map(|dt| dt.with_timezone(&Utc));
+    let cve_vec: Vec<String> = cve_ids.into_iter().collect();
+    let aliases_vec: Vec<String> = all_aliases.into_iter().collect();
+    let kev_entry = cve_vec.iter().find_map(|cve| kev.get(cve));
 
-    let is_recent = published_dt.is_some_and(|pub_dt| {
-        let age = now.signed_duration_since(pub_dt);
-        age.num_seconds() >= 0 && age <= chrono::Duration::days(recent_days as i64)
-    });
+    let is_recent = !all_informational
+        && earliest_published.is_some_and(|pub_dt| {
+            let age = now.signed_duration_since(pub_dt);
+            age.num_seconds() >= 0 && age <= chrono::Duration::days(recent_days as i64)
+        });
 
     let mut urgency = Vec::new();
     if kev_entry.is_some() {
@@ -506,31 +630,41 @@ fn build_cve_finding(
         urgency.push(Urgency::Recent);
     }
 
-    let mut severity = detail
-        .and_then(extract_advisory_severity)
-        .unwrap_or(Severity::Medium);
+    let mut severity = if all_informational && max_base_severity.is_none() {
+        Severity::Low
+    } else {
+        max_base_severity.unwrap_or(Severity::Medium)
+    };
     if kev_entry.is_some() {
         severity = Severity::Critical;
     } else if is_recent && severity < Severity::High {
         severity = Severity::High;
     }
 
-    let fixed_versions = detail
-        .map(|d| extract_fixed_versions(d, comp))
-        .unwrap_or_default();
+    let mut fixed_versions: Vec<String> = all_fixed.into_iter().collect();
+    fixed_versions.sort_by(|a, b| compare_versions(a, b));
+    let recommended_fixed = select_upgrade_version(&comp.version, &fixed_versions);
 
-    let display_id = if let Some(primary_cve) = cve_ids.first() {
-        if primary_cve.eq_ignore_ascii_case(vuln_id) {
-            vuln_id.to_string()
+    let display_id = if let Some(primary_cve) = cve_vec.first() {
+        if primary_cve.eq_ignore_ascii_case(primary_id) {
+            primary_id.clone()
         } else {
-            format!("{vuln_id} ({primary_cve})")
+            format!("{primary_id} ({primary_cve})")
         }
     } else {
-        vuln_id.to_string()
+        primary_id.clone()
     };
 
-    let summary = detail
+    let primary_detail = hydrated.get(primary_id);
+    let summary = primary_detail
         .and_then(|d| d.summary.as_deref().or(d.details.as_deref()))
+        .or_else(|| {
+            cluster_ids.iter().find_map(|id| {
+                hydrated
+                    .get(id)
+                    .and_then(|d| d.summary.as_deref().or(d.details.as_deref()))
+            })
+        })
         .map(|s| s.lines().next().unwrap_or(s).trim())
         .filter(|s| !s.is_empty())
         .unwrap_or("Known vulnerability reported by OSV");
@@ -554,41 +688,100 @@ fn build_cve_finding(
         ));
     }
 
-    let remediation = if let Some(first_fixed) = fixed_versions.first() {
+    let remediation = if let Some(target_ver) = recommended_fixed {
         Some(format!(
             "Upgrade {} from {} to {} (or later).",
-            comp.name, comp.version, first_fixed
+            comp.name, comp.version, target_ver
         ))
     } else {
         Some(format!(
-            "Review advisory https://osv.dev/vulnerability/{vuln_id} for mitigation or patched releases."
+            "Review advisory https://osv.dev/vulnerability/{primary_id} for mitigation or patched releases."
         ))
     };
 
+    let title = if all_informational {
+        match informational_kind {
+            Some("unmaintained") => {
+                format!("Unmaintained dependency {}@{}", comp.name, comp.version)
+            }
+            _ => format!("Informational advisory for {}@{}", comp.name, comp.version),
+        }
+    } else {
+        format!("Vulnerable dependency {}@{}", comp.name, comp.version)
+    };
+
     Finding {
-        rule_id: format!("cve/{vuln_id}"),
+        rule_id: format!("cve/{primary_id}"),
         check: CheckKind::Cve,
         severity,
         urgency,
-        title: format!("Vulnerable dependency {}@{}", comp.name, comp.version),
+        title,
         message,
         path: comp.path.clone(),
         line: comp.line,
         column: None,
         remediation,
         details: Some(json!({
-            "id": vuln_id,
-            "aliases": aliases,
-            "cve_ids": cve_ids,
+            "id": primary_id,
+            "related_ids": related_ids,
+            "aliases": aliases_vec,
+            "cve_ids": cve_vec,
             "ecosystem": comp.ecosystem.osv_name(),
             "package": comp.name,
             "version": comp.version,
-            "published": detail.and_then(|d| d.published.as_deref()),
+            "published": earliest_published.map(|dt| dt.to_rfc3339()),
             "fixed_versions": fixed_versions,
+            "recommended_fixed": recommended_fixed,
+            "informational": all_informational,
             "cisa_kev": kev_entry.is_some(),
             "kev_ransomware_use": kev_entry.and_then(|k| k.known_ransomware_campaign_use.as_deref()),
         })),
     }
+}
+
+fn advisory_source_rank(id: &str) -> u8 {
+    if id.starts_with("GHSA-") {
+        3
+    } else if id.starts_with("RUSTSEC-") || id.starts_with("GO-") || id.starts_with("PYSEC-") {
+        2
+    } else if id.starts_with("CVE-") {
+        1
+    } else {
+        0
+    }
+}
+
+fn detect_informational_kind(detail: &OsvVulnDetail) -> Option<&'static str> {
+    if let Some(db) = &detail.database_specific {
+        let info_str = db.get("informational").and_then(Value::as_str).or_else(|| {
+            db.pointer("/advisory/informational")
+                .and_then(Value::as_str)
+        });
+        if let Some(kind) = info_str {
+            match kind.trim().to_ascii_lowercase().as_str() {
+                "unmaintained" => return Some("unmaintained"),
+                "notice" => return Some("notice"),
+                _ => {}
+            }
+        }
+    }
+
+    // Fallback: RustSec unmaintained advisories without CVSS/severity metadata.
+    if detail.severity.is_empty()
+        && detail
+            .database_specific
+            .as_ref()
+            .and_then(|v| v.get("severity"))
+            .is_none()
+        && let Some(summary) = detail.summary.as_deref()
+    {
+        let lower = summary.to_ascii_lowercase();
+        if lower.contains("is unmaintained") || lower.contains("no longer maintained") {
+            return Some("unmaintained");
+        }
+    }
+
+    None
 }
 
 fn extract_advisory_severity(detail: &OsvVulnDetail) -> Option<Severity> {
@@ -755,6 +948,77 @@ fn extract_fixed_versions(detail: &OsvVulnDetail, comp: &Component) -> Vec<Strin
     fixed.into_iter().collect()
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct VersionKey {
+    nums: Vec<u64>,
+    prerelease: Option<String>,
+}
+
+fn parse_version_key(raw: &str) -> Option<VersionKey> {
+    let trimmed = raw.trim().trim_start_matches('v');
+    let without_build = trimmed.split('+').next().unwrap_or(trimmed);
+    let (core, pre) = match without_build.split_once('-') {
+        Some((c, p)) => (c, Some(p.to_string())),
+        None => (without_build, None),
+    };
+    let mut nums = Vec::new();
+    for seg in core.split('.') {
+        if seg.is_empty() {
+            return None;
+        }
+        nums.push(seg.parse::<u64>().ok()?);
+    }
+    if nums.is_empty() {
+        return None;
+    }
+    Some(VersionKey {
+        nums,
+        prerelease: pre,
+    })
+}
+
+fn compare_versions(a: &str, b: &str) -> Ordering {
+    match (parse_version_key(a), parse_version_key(b)) {
+        (Some(ka), Some(kb)) => {
+            let max_len = ka.nums.len().max(kb.nums.len());
+            for i in 0..max_len {
+                let na = ka.nums.get(i).copied().unwrap_or(0);
+                let nb = kb.nums.get(i).copied().unwrap_or(0);
+                match na.cmp(&nb) {
+                    Ordering::Equal => continue,
+                    other => return other,
+                }
+            }
+            match (&ka.prerelease, &kb.prerelease) {
+                (None, None) => Ordering::Equal,
+                (None, Some(_)) => Ordering::Greater,
+                (Some(_), None) => Ordering::Less,
+                (Some(pa), Some(pb)) => pa.cmp(pb),
+            }
+        }
+        _ => a.cmp(b),
+    }
+}
+
+/// Select the earliest fixed version that is strictly newer than `installed`
+/// so multi-branch advisories never recommend downgrading to an older release line.
+fn select_upgrade_version<'a>(installed: &str, sorted_fixed: &'a [String]) -> Option<&'a str> {
+    if sorted_fixed.is_empty() {
+        return None;
+    }
+    if parse_version_key(installed).is_none() {
+        return sorted_fixed.first().map(String::as_str);
+    }
+
+    sorted_fixed
+        .iter()
+        .find(|cand| {
+            parse_version_key(cand).is_some()
+                && compare_versions(cand, installed) == Ordering::Greater
+        })
+        .map(String::as_str)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -775,5 +1039,30 @@ mod tests {
         let low = cvss_v3_base_score("CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:L/I:N/A:N").unwrap();
         assert!((low - 3.3).abs() < 0.01);
         assert_eq!(cvss_score_to_severity(low), Severity::Low);
+    }
+
+    #[test]
+    fn selects_earliest_upgrade_without_downgrading() {
+        let mut cross_spawn = vec!["7.0.7".to_string(), "6.0.7".to_string()];
+        cross_spawn.sort_by(|a, b| compare_versions(a, b));
+        assert_eq!(select_upgrade_version("7.0.6", &cross_spawn), Some("7.0.7"));
+        assert_eq!(select_upgrade_version("6.0.6", &cross_spawn), Some("6.0.7"));
+
+        let mut webpki = vec!["1.0.10".to_string(), "0.26.11".to_string()];
+        webpki.sort_by(|a, b| compare_versions(a, b));
+        assert_eq!(select_upgrade_version("1.0.9", &webpki), Some("1.0.10"));
+
+        let mut brace = vec![
+            "5.0.10".to_string(),
+            "1.1.19".to_string(),
+            "2.0.9".to_string(),
+        ];
+        brace.sort_by(|a, b| compare_versions(a, b));
+        assert_eq!(select_upgrade_version("5.0.9", &brace), Some("5.0.10"));
+        assert_eq!(select_upgrade_version("1.1.18", &brace), Some("1.1.19"));
+
+        // If all known fixes are older than installed, return None instead of recommending a downgrade
+        let older_only = vec!["1.51.6".to_string()];
+        assert_eq!(select_upgrade_version("1.53.1", &older_only), None);
     }
 }

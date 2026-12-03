@@ -252,3 +252,162 @@ async fn graceful_degradation_and_strict_network_cli_behavior() {
 
     assert_eq!(strict.status.code(), Some(2));
 }
+
+#[tokio::test]
+async fn deduplicates_mirror_advisories_avoids_downgrades_and_rates_unmaintained_low() {
+    let recent_published = (Utc::now() - ChronoDuration::days(3)).to_rfc3339();
+    let old_published = (Utc::now() - ChronoDuration::days(120)).to_rfc3339();
+
+    let base_url = spawn_mock_server(Arc::new(move |method, path| match (method, path) {
+        ("GET", "/kev.json") => (200, json!({ "vulnerabilities": [] }).to_string()),
+        ("POST", "/v1/querybatch") => (
+            200,
+            json!({
+                "results": [
+                    { "vulns": [{ "id": "GHSA-dup-1111" }, { "id": "PYSEC-2026-9999" }] },
+                    { "vulns": [{ "id": "GHSA-multi-branch" }] },
+                    { "vulns": [{ "id": "RUSTSEC-2026-0543" }] }
+                ]
+            })
+            .to_string(),
+        ),
+        ("GET", "/v1/vulns/GHSA-dup-1111") => (
+            200,
+            json!({
+                "id": "GHSA-dup-1111",
+                "summary": "HTTPS proxy TLS configuration bypass",
+                "aliases": ["CVE-2026-97687"],
+                "published": old_published,
+                "database_specific": { "severity": "HIGH" },
+                "affected": [{
+                    "package": { "ecosystem": "PyPI", "name": "urllib3" },
+                    "ranges": [{ "events": [{ "introduced": "0" }, { "fixed": "2.8.0" }] }]
+                }]
+            })
+            .to_string(),
+        ),
+        ("GET", "/v1/vulns/PYSEC-2026-9999") => (
+            200,
+            json!({
+                "id": "PYSEC-2026-9999",
+                "summary": "Mirror advisory for urllib3",
+                "aliases": ["CVE-2026-97687", "GHSA-dup-1111"],
+                "published": old_published,
+                "affected": [{
+                    "package": { "ecosystem": "PyPI", "name": "urllib3" },
+                    "ranges": [{ "events": [{ "introduced": "0" }, { "fixed": "2.8.0" }] }]
+                }]
+            })
+            .to_string(),
+        ),
+        ("GET", "/v1/vulns/GHSA-multi-branch") => (
+            200,
+            json!({
+                "id": "GHSA-multi-branch",
+                "summary": "Command injection on Windows",
+                "aliases": ["CVE-2026-137199"],
+                "published": old_published,
+                "database_specific": { "severity": "CRITICAL" },
+                "affected": [{
+                    "package": { "ecosystem": "npm", "name": "cross-spawn" },
+                    "ranges": [
+                        { "events": [{ "introduced": "6.0.0" }, { "fixed": "6.0.7" }] },
+                        { "events": [{ "introduced": "7.0.0" }, { "fixed": "7.0.7" }] }
+                    ]
+                }]
+            })
+            .to_string(),
+        ),
+        ("GET", "/v1/vulns/RUSTSEC-2026-0543") => (
+            200,
+            json!({
+                "id": "RUSTSEC-2026-0543",
+                "summary": "chrono is unmaintained",
+                "aliases": [],
+                "published": recent_published,
+                "database_specific": { "informational": "unmaintained" },
+                "affected": [{
+                    "package": { "ecosystem": "crates.io", "name": "chrono" }
+                }]
+            })
+            .to_string(),
+        ),
+        _ => (404, json!({ "error": "not found" }).to_string()),
+    }))
+    .await;
+
+    let components = vec![
+        Component {
+            ecosystem: Ecosystem::PyPi,
+            name: "urllib3".to_string(),
+            version: "2.7.0".to_string(),
+            commit: None,
+            path: "requirements.txt".to_string(),
+            line: Some(150),
+        },
+        Component {
+            ecosystem: Ecosystem::Npm,
+            name: "cross-spawn".to_string(),
+            version: "7.0.6".to_string(),
+            commit: None,
+            path: "package-lock.json".to_string(),
+            line: Some(2944),
+        },
+        Component {
+            ecosystem: Ecosystem::CratesIo,
+            name: "chrono".to_string(),
+            version: "0.4.45".to_string(),
+            commit: None,
+            path: "Cargo.lock".to_string(),
+            line: Some(493),
+        },
+    ];
+
+    let cfg = CveConfig {
+        osv_base_url: base_url.clone(),
+        cisa_kev_url: format!("{base_url}/kev.json"),
+        recent_days: 30,
+        timeout: Duration::from_secs(5),
+        max_hydration_concurrency: 4,
+    };
+
+    let res = run_cve_scan(&components, &cfg).await;
+    assert_eq!(res.network_errors, 0, "warnings: {:?}", res.warnings);
+    // GHSA-dup-1111 + PYSEC-2026-9999 merge into 1 finding => 3 total findings, not 4
+    assert_eq!(res.findings.len(), 3);
+
+    // 1. Deduplicated urllib3 advisory keeps HIGH severity and records related PYSEC ID
+    let urllib = res
+        .findings
+        .iter()
+        .find(|f| f.path == "requirements.txt")
+        .expect("urllib finding");
+    assert_eq!(urllib.rule_id, "cve/GHSA-dup-1111");
+    assert_eq!(urllib.severity, Severity::High);
+    assert_eq!(
+        urllib.details.as_ref().unwrap()["related_ids"],
+        json!(["PYSEC-2026-9999"])
+    );
+
+    // 2. Multi-branch cross-spawn@7.0.6 recommends 7.0.7, not downgrade 6.0.7
+    let cross = res
+        .findings
+        .iter()
+        .find(|f| f.path == "package-lock.json")
+        .expect("cross-spawn finding");
+    assert!(
+        cross.remediation.as_deref().unwrap().contains("7.0.7"),
+        "expected upgrade to 7.0.7, got: {:?}",
+        cross.remediation
+    );
+
+    // 3. Unmaintained notice stays Low and is not elevated to High/RECENT
+    let chrono_finding = res
+        .findings
+        .iter()
+        .find(|f| f.path == "Cargo.lock")
+        .expect("chrono finding");
+    assert_eq!(chrono_finding.severity, Severity::Low);
+    assert!(chrono_finding.urgency.is_empty());
+    assert!(chrono_finding.title.starts_with("Unmaintained dependency"));
+}
