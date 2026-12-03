@@ -7,14 +7,18 @@ description = "Fast single-binary Rust security scanner defending open-source re
 repository = "https://github.com/adambernier/aegis-ci"
 
 [dependencies]
+chrono = { version = "0.4", default-features = false, features = ["clock", "std", "serde"] }
 clap = { version = "4", features = ["derive"] }
 ignore = "0.4"
 regex = "1"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serde_yaml_ng = "0.10"
 thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }
 toml = "0.8"
 
 [dev-dependencies]
 tempfile = "3"
+tokio = { version = "1", features = ["net", "io-util"] }

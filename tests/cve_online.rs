@@ -1,0 +1,254 @@
+use std::fs;
+use std::process::Command;
+use std::sync::Arc;
+use std::time::Duration;
+
+use aegis_ci::checks::cve::{CveConfig, run_cve_scan};
+use aegis_ci::finding::{Severity, Urgency};
+use aegis_ci::inventory::{Component, Ecosystem};
+use chrono::{Duration as ChronoDuration, Utc};
+use serde_json::{Value, json};
+use tempfile::TempDir;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
+
+type RouteHandler = Arc<dyn Fn(&str, &str) -> (u16, String) + Send + Sync>;
+
+/// Spawns a lightweight local HTTP/1.1 mock server for deterministic offline integration tests.
+async fn spawn_mock_server(handler: RouteHandler) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("local_addr");
+
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                break;
+            };
+            let h = Arc::clone(&handler);
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 65536];
+                let Ok(n) = socket.read(&mut buf).await else {
+                    return;
+                };
+                if n == 0 {
+                    return;
+                }
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let first_line = req.lines().next().unwrap_or("");
+                let mut parts = first_line.split_whitespace();
+                let method = parts.next().unwrap_or("GET");
+                let path = parts.next().unwrap_or("/");
+
+                let (status, body) = h(method, path);
+                let reason = match status {
+                    200 => "OK",
+                    404 => "Not Found",
+                    503 => "Service Unavailable",
+                    _ => "Error",
+                };
+                let resp = format!(
+                    "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = socket.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+
+    format!("http://{addr}")
+}
+
+#[tokio::test]
+async fn osv_hydration_and_cisa_kev_and_recent_enrichment() {
+    let recent_published = (Utc::now() - ChronoDuration::days(5)).to_rfc3339();
+    let old_published = (Utc::now() - ChronoDuration::days(400)).to_rfc3339();
+
+    let base_url = spawn_mock_server(Arc::new(move |method, path| match (method, path) {
+        ("GET", "/kev.json") => (
+            200,
+            json!({
+                "vulnerabilities": [{
+                    "cveID": "CVE-2025-9999",
+                    "dateAdded": "2026-11-28",
+                    "knownRansomwareCampaignUse": "Known"
+                }]
+            })
+            .to_string(),
+        ),
+        ("POST", "/v1/querybatch") => (
+            200,
+            json!({
+                "results": [
+                    { "vulns": [{ "id": "GHSA-kev-1111" }] },
+                    { "vulns": [{ "id": "RUSTSEC-2026-0001" }] },
+                    { "vulns": [] }
+                ]
+            })
+            .to_string(),
+        ),
+        ("GET", "/v1/vulns/GHSA-kev-1111") => (
+            200,
+            json!({
+                "id": "GHSA-kev-1111",
+                "summary": "Remote code execution in vulnerable-js",
+                "aliases": ["CVE-2025-9999"],
+                "published": old_published,
+                "database_specific": { "severity": "HIGH" },
+                "affected": [{
+                    "package": { "ecosystem": "npm", "name": "vulnerable-js" },
+                    "ranges": [{
+                        "events": [{ "introduced": "0" }, { "fixed": "2.4.1" }]
+                    }]
+                }]
+            })
+            .to_string(),
+        ),
+        ("GET", "/v1/vulns/RUSTSEC-2026-0001") => (
+            200,
+            json!({
+                "id": "RUSTSEC-2026-0001",
+                "summary": "1-day memory safety issue in fast-parser",
+                "aliases": ["CVE-2026-4242"],
+                "published": recent_published,
+                "severity": [{
+                    "type": "CVSS_V3",
+                    "score": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:L/A:N"
+                }],
+                "affected": [{
+                    "package": { "ecosystem": "crates.io", "name": "fast-parser" },
+                    "ranges": [{
+                        "events": [{ "introduced": "0" }, { "fixed": "1.3.2" }]
+                    }]
+                }]
+            })
+            .to_string(),
+        ),
+        _ => (404, json!({ "error": "not found" }).to_string()),
+    }))
+    .await;
+
+    let components = vec![
+        Component {
+            ecosystem: Ecosystem::Npm,
+            name: "vulnerable-js".to_string(),
+            version: "2.4.0".to_string(),
+            commit: None,
+            path: "package-lock.json".to_string(),
+            line: Some(14),
+        },
+        Component {
+            ecosystem: Ecosystem::CratesIo,
+            name: "fast-parser".to_string(),
+            version: "1.3.0".to_string(),
+            commit: None,
+            path: "Cargo.lock".to_string(),
+            line: Some(42),
+        },
+        Component {
+            ecosystem: Ecosystem::PyPi,
+            name: "clean-pkg".to_string(),
+            version: "3.0.0".to_string(),
+            commit: None,
+            path: "requirements.txt".to_string(),
+            line: Some(1),
+        },
+    ];
+
+    let cfg = CveConfig {
+        osv_base_url: base_url.clone(),
+        cisa_kev_url: format!("{base_url}/kev.json"),
+        recent_days: 30,
+        timeout: Duration::from_secs(5),
+        max_hydration_concurrency: 4,
+    };
+
+    let res = run_cve_scan(&components, &cfg).await;
+    assert_eq!(res.network_errors, 0, "warnings: {:?}", res.warnings);
+    assert!(res.warnings.is_empty(), "warnings: {:?}", res.warnings);
+    assert_eq!(res.findings.len(), 2);
+
+    let kev_finding = res
+        .findings
+        .iter()
+        .find(|f| f.rule_id == "cve/GHSA-kev-1111")
+        .expect("kev finding");
+    assert_eq!(kev_finding.severity, Severity::Critical);
+    assert_eq!(kev_finding.urgency, vec![Urgency::Kev]);
+    assert!(
+        kev_finding
+            .remediation
+            .as_deref()
+            .unwrap()
+            .contains("2.4.1")
+    );
+    assert!(kev_finding.message.contains("CVE-2025-9999"));
+
+    let recent_finding = res
+        .findings
+        .iter()
+        .find(|f| f.rule_id == "cve/RUSTSEC-2026-0001")
+        .expect("recent finding");
+    // Base CVSS 6.5 (Medium) is elevated to High because it is a RECENT 1-day
+    assert_eq!(recent_finding.severity, Severity::High);
+    assert_eq!(recent_finding.urgency, vec![Urgency::Recent]);
+    assert!(
+        recent_finding
+            .remediation
+            .as_deref()
+            .unwrap()
+            .contains("1.3.2")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn graceful_degradation_and_strict_network_cli_behavior() {
+    // Mock server always returns 503 for OSV and KEV
+    let failing_url = spawn_mock_server(Arc::new(|_, _| {
+        (503, json!({ "error": "down" }).to_string())
+    }))
+    .await;
+
+    let dir = TempDir::new().expect("tempdir");
+    fs::write(dir.path().join("requirements.txt"), "requests==2.31.0\n").unwrap();
+
+    // Without --strict-network: logs warnings to stderr, exits 0 (graceful degradation)
+    let target = dir.path().to_path_buf();
+    let url_clone = failing_url.clone();
+    let graceful = tokio::task::spawn_blocking(move || {
+        Command::new(env!("CARGO_BIN_EXE_aegis-ci"))
+            .env("AEGIS_OSV_URL", &url_clone)
+            .env("AEGIS_KEV_URL", format!("{url_clone}/kev.json"))
+            .args(["scan", "--format", "json"])
+            .arg(&target)
+            .output()
+            .expect("run")
+    })
+    .await
+    .expect("join");
+
+    assert_eq!(graceful.status.code(), Some(0));
+    let stderr = String::from_utf8(graceful.stderr).unwrap();
+    assert!(
+        stderr.contains("HTTP 503"),
+        "expected mock 503 warning, got: {stderr}"
+    );
+    let parsed: Value = serde_json::from_slice(&graceful.stdout).expect("valid json");
+    assert!(!parsed["warnings"].as_array().unwrap().is_empty());
+
+    // With --strict-network: exits with code 2 on network failure
+    let target2 = dir.path().to_path_buf();
+    let url_clone2 = failing_url.clone();
+    let strict = tokio::task::spawn_blocking(move || {
+        Command::new(env!("CARGO_BIN_EXE_aegis-ci"))
+            .env("AEGIS_OSV_URL", &url_clone2)
+            .env("AEGIS_KEV_URL", format!("{url_clone2}/kev.json"))
+            .args(["scan", "--strict-network", "--format", "json"])
+            .arg(&target2)
+            .output()
+            .expect("run")
+    })
+    .await
+    .expect("join");
+
+    assert_eq!(strict.status.code(), Some(2));
+}

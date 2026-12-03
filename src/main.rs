@@ -1,10 +1,16 @@
+use std::env;
 use std::fs;
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::time::Duration;
 
+use aegis_ci::checks::cve::{
+    CveConfig, DEFAULT_CISA_KEV_URL, DEFAULT_OSV_BASE_URL, KevCatalog, audit_components,
+    build_http_client, fetch_cisa_kev,
+};
 use aegis_ci::checks::run_offline_checks;
 use aegis_ci::finding::{OutputFormat, ScanReport, Severity};
-use aegis_ci::inventory::extract_inventory;
+use aegis_ci::inventory::{extract_inventory, has_inventory_files};
 use aegis_ci::walk::{WalkOptions, walk_repo};
 use clap::{Args, Parser, Subcommand};
 
@@ -64,14 +70,15 @@ struct ScanArgs {
     strict_network: bool,
 }
 
-fn main() -> ExitCode {
+#[tokio::main]
+async fn main() -> ExitCode {
     let cli = Cli::parse();
     match cli.command {
-        Command::Scan(args) => run_scan(args),
+        Command::Scan(args) => run_scan(args).await,
     }
 }
 
-fn run_scan(args: ScanArgs) -> ExitCode {
+async fn run_scan(args: ScanArgs) -> ExitCode {
     let walk_result = match walk_repo(&args.path, &WalkOptions::default()) {
         Ok(res) => res,
         Err(err) => {
@@ -83,22 +90,89 @@ fn run_scan(args: ScanArgs) -> ExitCode {
     let mut report = ScanReport::new(args.path.display().to_string(), walk_result.files.len());
     report.warnings.extend(walk_result.warnings);
 
-    let (offline_findings, offline_warnings) = run_offline_checks(&walk_result.files);
-    report.findings.extend(offline_findings);
-    report.warnings.extend(offline_warnings);
+    let run_online = !args.offline && has_inventory_files(&walk_result.files);
+    let mut network_errors: usize = 0;
 
-    let inventory = extract_inventory(&walk_result.files);
-    report.findings.extend(inventory.findings);
-    report.warnings.extend(inventory.warnings);
+    let files = walk_result.files;
+    if run_online {
+        let cve_config = CveConfig {
+            osv_base_url: env::var("AEGIS_OSV_URL")
+                .unwrap_or_else(|_| DEFAULT_OSV_BASE_URL.to_string()),
+            cisa_kev_url: env::var("AEGIS_KEV_URL")
+                .unwrap_or_else(|_| DEFAULT_CISA_KEV_URL.to_string()),
+            recent_days: args.recent_days,
+            timeout: Duration::from_secs(args.timeout),
+            ..CveConfig::default()
+        };
 
-    // Note: online CVE/KEV checks (`checks::cve`) will consume `inventory.components` in Milestone 4.
-    let _ = (
-        inventory.components.len(),
-        args.recent_days,
-        args.timeout,
-        args.offline,
-        args.strict_network,
-    );
+        let client = match build_http_client(cve_config.timeout) {
+            Ok(c) => Some(c),
+            Err(err) => {
+                report
+                    .warnings
+                    .push(format!("failed to initialize HTTP client: {err}"));
+                network_errors += 1;
+                None
+            }
+        };
+
+        // Run local static checks + lockfile extraction concurrently with CISA KEV fetch.
+        let local_handle = tokio::task::spawn_blocking(move || {
+            let offline = run_offline_checks(&files);
+            let inv = extract_inventory(&files);
+            (offline, inv)
+        });
+
+        let kev_future = async {
+            match &client {
+                Some(c) => fetch_cisa_kev(c, &cve_config.cisa_kev_url).await,
+                None => Err("HTTP client unavailable".to_string()),
+            }
+        };
+
+        let (local_join, kev_res) = tokio::join!(local_handle, kev_future);
+
+        let ((offline_findings, offline_warnings), inventory) = match local_join {
+            Ok(res) => res,
+            Err(err) => {
+                eprintln!("aegis-ci error: local scan task failed: {err}");
+                return ExitCode::from(EXIT_ERROR);
+            }
+        };
+
+        report.findings.extend(offline_findings);
+        report.warnings.extend(offline_warnings);
+        report.findings.extend(inventory.findings);
+        report.warnings.extend(inventory.warnings);
+
+        let kev = match kev_res {
+            Ok(catalog) => catalog,
+            Err(err) => {
+                report
+                    .warnings
+                    .push(format!("{err}; continuing without CISA KEV enrichment"));
+                network_errors += 1;
+                KevCatalog::default()
+            }
+        };
+
+        if let Some(c) = &client
+            && !inventory.components.is_empty()
+        {
+            let cve_res = audit_components(c, &inventory.components, &kev, &cve_config).await;
+            report.findings.extend(cve_res.findings);
+            report.warnings.extend(cve_res.warnings);
+            network_errors += cve_res.network_errors;
+        }
+    } else {
+        let (offline_findings, offline_warnings) = run_offline_checks(&files);
+        report.findings.extend(offline_findings);
+        report.warnings.extend(offline_warnings);
+
+        let inventory = extract_inventory(&files);
+        report.findings.extend(inventory.findings);
+        report.warnings.extend(inventory.warnings);
+    }
 
     report.sort_findings();
 
@@ -142,7 +216,9 @@ fn run_scan(args: ScanArgs) -> ExitCode {
         print!("{rendered}");
     }
 
-    if report.exceeds_threshold(args.fail_on) {
+    if args.strict_network && network_errors > 0 {
+        ExitCode::from(EXIT_ERROR)
+    } else if report.exceeds_threshold(args.fail_on) {
         ExitCode::from(EXIT_FINDINGS)
     } else {
         ExitCode::from(EXIT_OK)

@@ -54,6 +54,26 @@ pub struct InventoryResult {
     pub warnings: Vec<String>,
 }
 
+/// Returns true if any walked file is a supported dependency lockfile or GitHub Actions workflow.
+pub fn has_inventory_files(files: &[WalkedFile]) -> bool {
+    files.iter().any(|file| {
+        let rel = file.rel_path.as_str();
+        let name = file_name(rel);
+        matches!(
+            name,
+            "Cargo.lock"
+                | "package-lock.json"
+                | "pnpm-lock.yaml"
+                | "yarn.lock"
+                | "uv.lock"
+                | "poetry.lock"
+                | "go.mod"
+                | "go.sum"
+        ) || python::is_requirements_path(rel)
+            || workflows::is_workflow_path(rel)
+    })
+}
+
 /// Extract normalized software/workflow components and static workflow hygiene findings
 /// from all supported lockfiles and GitHub Actions workflow definitions.
 pub fn extract_inventory(files: &[WalkedFile]) -> InventoryResult {
