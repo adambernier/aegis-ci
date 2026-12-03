@@ -120,20 +120,31 @@ Implemented as a **composite action** so it stays fast and cross-platform (Linux
 
 ---
 
-## 6. v1 Implementation Milestones
+## 6. v1 Implementation Milestones *(Shipped in `v0.1.3`)*
 
-1. **Scaffold, Core Model & Reporters:** `Cargo.toml`, `src/finding.rs` (text/JSON/SARIF 2.1.0), `src/walk.rs` (`hidden(false)`, `.git` exclusion, binary/size guard), and `src/main.rs` CLI.
-2. **Offline Detectors:** `checks/unicode.rs` (BiDi, zero-width filtering, variation-selector stego, Tag-block decoding) and `checks/ai_config.rs` (prompt injection + MCP hygiene) with benign/adversarial fixtures.
-3. **Ecosystem & Workflow Inventory:** Parsers for Cargo, JS (`package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`), Python (`uv.lock`, `poetry.lock`, `requirements.txt`), Go (`go.mod` primary + `go.sum` fallback), and `.github/workflows/*.{yml,yaml}` with unit tests.
-4. **Async CVE & KEV Engine:** Concurrent CISA KEV fetch, chunked OSV `querybatch`, bounded concurrent `/v1/vulns/{id}` hydration, urgency tagging (`KEV`/`RECENT`), fixed-version extraction, and mock-server integration tests.
-5. **Composite GitHub Action & Verification:** `action.yml`, end-to-end verification (`cargo test`, `cargo clippy`, self-scan), and release binary workflow.
+- [x] **Scaffold, Core Model & Reporters:** `Cargo.toml`, `src/finding.rs` (text/JSON/SARIF 2.1.0), `src/walk.rs` (`hidden(false)`, `.git` exclusion, binary/size guard, `--exclude`), and `src/main.rs` CLI.
+- [x] **Offline Detectors:** `checks/unicode.rs` (BiDi, zero-width filtering, variation-selector stego, Tag-block decoding) and `checks/ai_config.rs` (prompt injection + MCP hygiene + Claude settings) with benign/adversarial fixtures.
+- [x] **Ecosystem & Workflow Inventory:** Parsers for Cargo, JS (`package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`), Python (`uv.lock`, `poetry.lock`, `requirements*.txt`), Go (`go.mod` primary + `go.sum` fallback), and `.github/workflows/*.{yml,yaml}` with unit tests.
+- [x] **Async CVE & KEV Engine:** Concurrent CISA KEV fetch, chunked OSV `querybatch`, bounded concurrent `/v1/vulns/{id}` hydration, mirror-advisory deduplication, semver-aware non-downgrading upgrade selection, informational/unmaintained `Low` rating, urgency tagging (`KEV`/`RECENT`), and mock-server integration tests.
+- [x] **Composite GitHub Action & Verification:** `action.yml`, CI & cross-platform release workflows (`.github/workflows/ci.yml`, `release.yml`), dogfood self-scan, and release binary publishing.
 
 ---
 
-## 7. Phase 2+ Expansion Roadmap
+## 7. v0.2 Roadmap (Prioritized by Leverage)
 
-- **Git diff-only mode (`aegis-ci diff <base>..<head>`):** Flag only newly introduced threats/CVEs on PRs.
-- **PR/Issue metadata scanning:** Inspect GitHub PR titles, bodies, and comments for prompt injections targeting AI triage/review bots.
-- **EPSS enrichment & offline OSV cache (`aegis-ci db update`):** Add FIRST EPSS exploitation probability scoring and local cached advisory bundles for air-gapped CI.
-- **Policy configuration (`.aegis.toml`):** Custom severity thresholds, allowlists, and expiring suppression entries.
-- **Supply-chain & build-hook checks:** Alert on risky edits to `build.rs`, `postinstall`, `setup.py`, plus optional online package-age checks for slopsquatting.
+Ordered to remove day-1 adoption friction on existing repositories first, then expand uniquely AI-era and threat-prioritized coverage:
+
+1. **Policy Configuration (`.aegis.toml`) with Expiring Suppressions** *(Tier 1 — Adoption Unlock)*
+   - Declarative repo policy supporting `exclude` path prefixes, default `fail_on` / `recent_days`, per-rule severity overrides, and **expiring suppressions** (`id`, `path`/`package`, `reason`, `expires = "YYYY-MM-DD"`).
+   - Lets teams adopt `fail-on: high` immediately on repos with unfixable or OS-irrelevant transitive advisories while automatically resurfacing expired exemptions.
+2. **Git Diff-Only Mode (`aegis-ci diff <base>..<head>`)** *(Tier 1 — PR UX Unlock)*
+   - Flags only **newly introduced** Unicode payloads, AI-config injections, unpinned actions, and newly added vulnerable dependencies on `pull_request`—eliminating day-1 backlog noise while the daily scheduled `aegis-ci scan` continues auditing the full repo for new 1-day CVEs and KEVs.
+3. **PR & Issue Metadata Scanning** *(Tier 1 — Unique AI-Era Defense)*
+   - Scans GitHub PR titles, bodies, and comments (via `$GITHUB_EVENT_PATH` in `action.yml` or CLI `--event-json` / `--stdin`) using the existing `unicode` and `ai_config` detectors to catch prompt injections and hidden Tag-block payloads targeting AI review/triage bots.
+4. **FIRST EPSS Enrichment** *(Tier 2 — Threat-Prioritization Depth)*
+   - Batch-queries `api.first.org/data/v1/epss` for matched CVE IDs to surface exploitation-probability urgency (`EPSS`, e.g. `>= 50%`), bridging the gap between `RECENT` (disclosure age) and `KEV` (confirmed in-the-wild exploitation).
+5. **Diff-Aware Supply-Chain & Build-Hook Checks** *(Tier 2 — Built on `diff`)*
+   - Alerts on risky additions/edits to `build.rs`, `package.json` `postinstall`/`preinstall`, and `setup.py` (network/shell execution in build hooks), plus optional package-age checks to catch AI slopsquatting.
+
+### Phase 3+ / Deferred
+- **Offline OSV Cache (`aegis-ci db update`):** Local cached advisory bundles for air-gapped CI environments (deferred separately from EPSS until needed).
