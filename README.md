@@ -1,8 +1,12 @@
 # aegis-ci
 
+[![Built with Gemini](https://img.shields.io/badge/Built%20with-Google%20Gemini-4285F4?logo=googlegemini&logoColor=white)](https://deepmind.google/technologies/gemini/)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
+
 **A fast, single-binary Rust security scanner and GitHub Action built to defend open-source repositories against AI-era threats and rapidly weaponized 1-day CVEs.**
 
-> **Status:** Early development / design phase. See [PLAN.md](./PLAN.md) for the full architecture and implementation roadmap.
+> **Status:** Early development / active implementation. See [PLAN.md](./PLAN.md) for the full architecture and roadmap.
+> **Development note:** This project is designed and developed using **Google Gemini**.
 
 ---
 

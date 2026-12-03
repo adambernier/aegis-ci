@@ -4,6 +4,7 @@ use std::process::ExitCode;
 
 use aegis_ci::checks::run_offline_checks;
 use aegis_ci::finding::{OutputFormat, ScanReport, Severity};
+use aegis_ci::inventory::extract_inventory;
 use aegis_ci::walk::{WalkOptions, walk_repo};
 use clap::{Args, Parser, Subcommand};
 
@@ -86,8 +87,13 @@ fn run_scan(args: ScanArgs) -> ExitCode {
     report.findings.extend(offline_findings);
     report.warnings.extend(offline_warnings);
 
-    // Note: online CVE/KEV checks (`checks::cve`) will be wired in Milestone 4.
+    let inventory = extract_inventory(&walk_result.files);
+    report.findings.extend(inventory.findings);
+    report.warnings.extend(inventory.warnings);
+
+    // Note: online CVE/KEV checks (`checks::cve`) will consume `inventory.components` in Milestone 4.
     let _ = (
+        inventory.components.len(),
         args.recent_days,
         args.timeout,
         args.offline,
