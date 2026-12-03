@@ -1,0 +1,33 @@
+pub mod ai_config;
+pub mod unicode;
+
+use std::fs;
+
+use crate::finding::Finding;
+use crate::walk::WalkedFile;
+
+/// Run all offline static security detectors (`unicode` and `ai_config`) across walked files.
+pub fn run_offline_checks(files: &[WalkedFile]) -> (Vec<Finding>, Vec<String>) {
+    let mut findings = Vec::new();
+    let mut warnings = Vec::new();
+
+    for file in files {
+        let bytes = match fs::read(&file.abs_path) {
+            Ok(b) => b,
+            Err(err) => {
+                warnings.push(format!("failed to read {}: {err}", file.rel_path));
+                continue;
+            }
+        };
+
+        let content = String::from_utf8_lossy(&bytes);
+
+        findings.extend(unicode::scan_content(&file.rel_path, &content));
+
+        if ai_config::is_ai_config_path(&file.rel_path) {
+            findings.extend(ai_config::scan_content(&file.rel_path, &content));
+        }
+    }
+
+    (findings, warnings)
+}

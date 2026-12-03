@@ -2,6 +2,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+use aegis_ci::checks::run_offline_checks;
 use aegis_ci::finding::{OutputFormat, ScanReport, Severity};
 use aegis_ci::walk::{WalkOptions, walk_repo};
 use clap::{Args, Parser, Subcommand};
@@ -81,7 +82,11 @@ fn run_scan(args: ScanArgs) -> ExitCode {
     let mut report = ScanReport::new(args.path.display().to_string(), walk_result.files.len());
     report.warnings.extend(walk_result.warnings);
 
-    // Note: detectors (unicode, ai_config, cve) will populate report.findings in subsequent milestones.
+    let (offline_findings, offline_warnings) = run_offline_checks(&walk_result.files);
+    report.findings.extend(offline_findings);
+    report.warnings.extend(offline_warnings);
+
+    // Note: online CVE/KEV checks (`checks::cve`) will be wired in Milestone 4.
     let _ = (
         args.recent_days,
         args.timeout,

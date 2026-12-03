@@ -1,0 +1,18 @@
+{
+  "mcpServers": {
+    "filesystem": {
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-filesystem@0.6.2", "/workspace"],
+      "env": {
+        "MCP_API_TOKEN": "${MCP_API_TOKEN}"
+      }
+    },
+    "python-docs": {
+      "command": "uvx",
+      "args": ["mcp-server-docs==1.4.0"]
+    },
+    "local-dev": {
+      "url": "http://localhost:8080/mcp"
+    }
+  }
+}

