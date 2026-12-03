@@ -137,6 +137,14 @@ impl Finding {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SuppressedFinding {
+    pub finding: Finding,
+    pub reason: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ScanReport {
     pub tool: String,
     pub version: String,
@@ -144,7 +152,26 @@ pub struct ScanReport {
     pub files_scanned: usize,
     pub findings: Vec<Finding>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub suppressed: Vec<SuppressedFinding>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
+}
+
+fn cmp_findings(a: &Finding, b: &Finding) -> std::cmp::Ordering {
+    b.severity
+        .cmp(&a.severity)
+        .then_with(|| {
+            b.has_urgency(Urgency::Kev)
+                .cmp(&a.has_urgency(Urgency::Kev))
+        })
+        .then_with(|| {
+            b.has_urgency(Urgency::Recent)
+                .cmp(&a.has_urgency(Urgency::Recent))
+        })
+        .then_with(|| a.path.cmp(&b.path))
+        .then_with(|| a.line.cmp(&b.line))
+        .then_with(|| a.column.cmp(&b.column))
+        .then_with(|| a.rule_id.cmp(&b.rule_id))
 }
 
 impl ScanReport {
@@ -155,27 +182,15 @@ impl ScanReport {
             target: target.into(),
             files_scanned,
             findings: Vec::new(),
+            suppressed: Vec::new(),
             warnings: Vec::new(),
         }
     }
 
     pub fn sort_findings(&mut self) {
-        self.findings.sort_by(|a, b| {
-            b.severity
-                .cmp(&a.severity)
-                .then_with(|| {
-                    b.has_urgency(Urgency::Kev)
-                        .cmp(&a.has_urgency(Urgency::Kev))
-                })
-                .then_with(|| {
-                    b.has_urgency(Urgency::Recent)
-                        .cmp(&a.has_urgency(Urgency::Recent))
-                })
-                .then_with(|| a.path.cmp(&b.path))
-                .then_with(|| a.line.cmp(&b.line))
-                .then_with(|| a.column.cmp(&b.column))
-                .then_with(|| a.rule_id.cmp(&b.rule_id))
-        });
+        self.findings.sort_by(cmp_findings);
+        self.suppressed
+            .sort_by(|a, b| cmp_findings(&a.finding, &b.finding));
     }
 
     pub fn exceeds_threshold(&self, threshold: Severity) -> bool {
@@ -190,44 +205,97 @@ impl ScanReport {
     }
 
     pub fn render(&self, format: OutputFormat) -> Result<String, serde_json::Error> {
+        self.render_with_options(format, false)
+    }
+
+    pub fn render_with_options(
+        &self,
+        format: OutputFormat,
+        show_suppressed: bool,
+    ) -> Result<String, serde_json::Error> {
         match format {
-            OutputFormat::Text => Ok(self.render_text()),
+            OutputFormat::Text => Ok(self.render_text_with_options(show_suppressed)),
             OutputFormat::Json => self.render_json(),
             OutputFormat::Sarif => self.render_sarif(),
         }
     }
 
     pub fn render_text(&self) -> String {
+        self.render_text_with_options(false)
+    }
+
+    pub fn render_text_with_options(&self, show_suppressed: bool) -> String {
         let mut out = String::new();
         if self.findings.is_empty() {
-            out.push_str(&format!(
-                "{}: 0 findings ({} files scanned)\n",
-                self.tool, self.files_scanned
-            ));
-            return out;
+            if self.suppressed.is_empty() {
+                out.push_str(&format!(
+                    "{}: 0 findings ({} files scanned)\n",
+                    self.tool, self.files_scanned
+                ));
+            } else {
+                out.push_str(&format!(
+                    "{}: 0 findings ({} suppressed, {} files scanned)\n",
+                    self.tool,
+                    self.suppressed.len(),
+                    self.files_scanned
+                ));
+            }
+        } else {
+            if self.suppressed.is_empty() {
+                out.push_str(&format!(
+                    "{}: {} finding(s) across {} files scanned\n\n",
+                    self.tool,
+                    self.findings.len(),
+                    self.files_scanned
+                ));
+            } else {
+                out.push_str(&format!(
+                    "{}: {} finding(s) ({} suppressed) across {} files scanned\n\n",
+                    self.tool,
+                    self.findings.len(),
+                    self.suppressed.len(),
+                    self.files_scanned
+                ));
+            }
+
+            for finding in &self.findings {
+                out.push_str(&format!("[{}]", finding.severity.label()));
+                for tag in &finding.urgency {
+                    out.push_str(&format!(" [{}]", tag.label()));
+                }
+                out.push_str(&format!(
+                    " {} {} — {}\n",
+                    finding.rule_id,
+                    finding.location_display(),
+                    finding.title
+                ));
+                out.push_str(&format!("  {}\n", finding.message));
+                if let Some(remediation) = &finding.remediation {
+                    out.push_str(&format!("  Remediation: {remediation}\n"));
+                }
+            }
         }
 
-        out.push_str(&format!(
-            "{}: {} finding(s) across {} files scanned\n\n",
-            self.tool,
-            self.findings.len(),
-            self.files_scanned
-        ));
-
-        for finding in &self.findings {
-            out.push_str(&format!("[{}]", finding.severity.label()));
-            for tag in &finding.urgency {
-                out.push_str(&format!(" [{}]", tag.label()));
-            }
+        if show_suppressed && !self.suppressed.is_empty() {
             out.push_str(&format!(
-                " {} {} — {}\n",
-                finding.rule_id,
-                finding.location_display(),
-                finding.title
+                "\nSuppressed findings ({}):\n",
+                self.suppressed.len()
             ));
-            out.push_str(&format!("  {}\n", finding.message));
-            if let Some(remediation) = &finding.remediation {
-                out.push_str(&format!("  Remediation: {remediation}\n"));
+            for sup in &self.suppressed {
+                let finding = &sup.finding;
+                out.push_str(&format!(
+                    "[SUPPRESSED] [{}] {} {} — {}\n",
+                    finding.severity.label(),
+                    finding.rule_id,
+                    finding.location_display(),
+                    finding.title
+                ));
+                match &sup.expires {
+                    Some(exp) => {
+                        out.push_str(&format!("  Reason: {} (expires {exp})\n", sup.reason))
+                    }
+                    None => out.push_str(&format!("  Reason: {}\n", sup.reason)),
+                }
             }
         }
 
@@ -242,7 +310,11 @@ impl ScanReport {
 
     pub fn render_sarif(&self) -> Result<String, serde_json::Error> {
         let mut rules_map: BTreeMap<&str, Value> = BTreeMap::new();
-        for finding in &self.findings {
+        for finding in self
+            .findings
+            .iter()
+            .chain(self.suppressed.iter().map(|s| &s.finding))
+        {
             rules_map
                 .entry(finding.rule_id.as_str())
                 .or_insert_with(|| {
@@ -263,56 +335,16 @@ impl ScanReport {
         }
 
         let rules: Vec<Value> = rules_map.into_values().collect();
-        let results: Vec<Value> = self
+        let mut results: Vec<Value> = self
             .findings
             .iter()
-            .map(|finding| {
-                let mut physical_location = json!({
-                    "artifactLocation": {
-                        "uri": finding.path
-                    }
-                });
-
-                if let Some(line) = finding.line {
-                    let mut region = json!({ "startLine": line });
-                    if let Some(col) = finding.column {
-                        region["startColumn"] = json!(col);
-                    }
-                    physical_location["region"] = region;
-                }
-
-                let mut message_text = format!("{}: {}", finding.title, finding.message);
-                if let Some(remediation) = &finding.remediation {
-                    message_text.push_str(&format!(" Remediation: {remediation}"));
-                }
-
-                let mut props = json!({
-                    "severity": finding.severity.as_str(),
-                    "check": finding.check.as_str(),
-                });
-                if !finding.urgency.is_empty() {
-                    props["urgency"] = json!(finding.urgency);
-                }
-                if let Some(remediation) = &finding.remediation {
-                    props["remediation"] = json!(remediation);
-                }
-                if let Some(details) = &finding.details {
-                    props["details"] = details.clone();
-                }
-
-                json!({
-                    "ruleId": finding.rule_id,
-                    "level": finding.severity.sarif_level(),
-                    "message": {
-                        "text": message_text
-                    },
-                    "locations": [{
-                        "physicalLocation": physical_location
-                    }],
-                    "properties": props
-                })
-            })
+            .map(|finding| finding_to_sarif_result(finding, None))
             .collect();
+        results.extend(
+            self.suppressed
+                .iter()
+                .map(|sup| finding_to_sarif_result(&sup.finding, Some(sup))),
+        );
 
         let sarif = json!({
             "$schema": SARIF_SCHEMA,
@@ -334,6 +366,67 @@ impl ScanReport {
         s.push('\n');
         Ok(s)
     }
+}
+
+fn finding_to_sarif_result(finding: &Finding, suppression: Option<&SuppressedFinding>) -> Value {
+    let mut physical_location = json!({
+        "artifactLocation": {
+            "uri": finding.path
+        }
+    });
+
+    if let Some(line) = finding.line {
+        let mut region = json!({ "startLine": line });
+        if let Some(col) = finding.column {
+            region["startColumn"] = json!(col);
+        }
+        physical_location["region"] = region;
+    }
+
+    let mut message_text = format!("{}: {}", finding.title, finding.message);
+    if let Some(remediation) = &finding.remediation {
+        message_text.push_str(&format!(" Remediation: {remediation}"));
+    }
+
+    let mut props = json!({
+        "severity": finding.severity.as_str(),
+        "check": finding.check.as_str(),
+    });
+    if !finding.urgency.is_empty() {
+        props["urgency"] = json!(finding.urgency);
+    }
+    if let Some(remediation) = &finding.remediation {
+        props["remediation"] = json!(remediation);
+    }
+    if let Some(details) = &finding.details {
+        props["details"] = details.clone();
+    }
+
+    let mut result = json!({
+        "ruleId": finding.rule_id,
+        "level": finding.severity.sarif_level(),
+        "message": {
+            "text": message_text
+        },
+        "locations": [{
+            "physicalLocation": physical_location
+        }],
+        "properties": props
+    });
+
+    if let Some(sup) = suppression {
+        let justification = match &sup.expires {
+            Some(exp) => format!("{} (expires {})", sup.reason, exp),
+            None => sup.reason.clone(),
+        };
+        result["suppressions"] = json!([{
+            "kind": "external",
+            "status": "accepted",
+            "justification": justification,
+        }]);
+    }
+
+    result
 }
 
 #[cfg(test)]
@@ -465,5 +558,65 @@ mod tests {
         let report = ScanReport::new(".", 12);
         let text = report.render(OutputFormat::Text).expect("text renders");
         assert_eq!(text, "aegis-ci: 0 findings (12 files scanned)\n");
+    }
+
+    #[test]
+    fn renders_suppressed_findings_in_text_json_and_sarif() {
+        let mut report = ScanReport::new(".", 5);
+        report.suppressed.push(SuppressedFinding {
+            finding: sample_finding(
+                "ai-config/mcp-unpinned-runner",
+                Severity::High,
+                vec![],
+                ".mcp.json",
+                Some(6),
+            ),
+            reason: "Internal registry pins versions".to_string(),
+            expires: Some("2027-02-01".to_string()),
+        });
+
+        assert!(!report.exceeds_threshold(Severity::High));
+
+        let text_default = report.render_text();
+        assert_eq!(
+            text_default,
+            "aegis-ci: 0 findings (1 suppressed, 5 files scanned)\n"
+        );
+
+        let text_shown = report.render_text_with_options(true);
+        assert!(text_shown.contains("Suppressed findings (1):"));
+        assert!(
+            text_shown.contains("[SUPPRESSED] [HIGH] ai-config/mcp-unpinned-runner .mcp.json:6")
+        );
+        assert!(
+            text_shown.contains("Reason: Internal registry pins versions (expires 2027-02-01)")
+        );
+
+        let json_raw = report.render_json().expect("json renders");
+        let json_val: Value = serde_json::from_str(&json_raw).expect("valid json");
+        assert_eq!(json_val["findings"].as_array().unwrap().len(), 0);
+        assert_eq!(json_val["suppressed"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            json_val["suppressed"][0]["reason"],
+            "Internal registry pins versions"
+        );
+
+        let sarif_raw = report.render_sarif().expect("sarif renders");
+        let sarif_val: Value = serde_json::from_str(&sarif_raw).expect("valid sarif");
+        assert_eq!(
+            sarif_val["runs"][0]["tool"]["driver"]["rules"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+        let result = &sarif_val["runs"][0]["results"][0];
+        assert_eq!(result["ruleId"], "ai-config/mcp-unpinned-runner");
+        assert_eq!(result["suppressions"][0]["kind"], "external");
+        assert_eq!(result["suppressions"][0]["status"], "accepted");
+        assert_eq!(
+            result["suppressions"][0]["justification"],
+            "Internal registry pins versions (expires 2027-02-01)"
+        );
     }
 }

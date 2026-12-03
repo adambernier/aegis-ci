@@ -411,3 +411,90 @@ async fn deduplicates_mirror_advisories_avoids_downgrades_and_rates_unmaintained
     assert!(chrono_finding.urgency.is_empty());
     assert!(chrono_finding.title.starts_with("Unmaintained dependency"));
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cli_policy_suppresses_cve_by_alias_and_warns_on_kev() {
+    let base_url = spawn_mock_server(Arc::new(|method, path| match (method, path) {
+        ("GET", "/kev.json") => (
+            200,
+            json!({
+                "vulnerabilities": [{
+                    "cveID": "CVE-2026-7777",
+                    "dateAdded": "2026-11-30"
+                }]
+            })
+            .to_string(),
+        ),
+        ("POST", "/v1/querybatch") => (
+            200,
+            json!({
+                "results": [{ "vulns": [{ "id": "GHSA-kev-7777" }] }]
+            })
+            .to_string(),
+        ),
+        ("GET", "/v1/vulns/GHSA-kev-7777") => (
+            200,
+            json!({
+                "id": "GHSA-kev-7777",
+                "summary": "Server-only RCE in demo-pkg",
+                "aliases": ["CVE-2026-7777"],
+                "published": "2026-01-01T00:00:00Z",
+                "database_specific": { "severity": "HIGH" }
+            })
+            .to_string(),
+        ),
+        _ => (404, "{}".to_string()),
+    }))
+    .await;
+
+    let dir = TempDir::new().expect("tempdir");
+    fs::write(dir.path().join("requirements.txt"), "demo-pkg==1.0.0\n").unwrap();
+    fs::write(
+        dir.path().join(".aegis.toml"),
+        r#"
+version = 1
+
+[[suppress]]
+id = "CVE-2026-7777"
+package = "demo-pkg"
+ecosystem = "python"
+reason = "Server mode not enabled in CLI"
+expires = "2099-12-31"
+"#,
+    )
+    .unwrap();
+
+    let target = dir.path().to_path_buf();
+    let url_clone = base_url.clone();
+    let out = tokio::task::spawn_blocking(move || {
+        Command::new(env!("CARGO_BIN_EXE_aegis-ci"))
+            .env("AEGIS_OSV_URL", &url_clone)
+            .env("AEGIS_KEV_URL", format!("{url_clone}/kev.json"))
+            .args(["scan", "--format", "json"])
+            .arg(&target)
+            .output()
+            .expect("run aegis-ci")
+    })
+    .await
+    .expect("join");
+
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "expected suppressed KEV to pass; stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert!(
+        stderr.contains("suppressing CISA KEV finding cve/GHSA-kev-7777"),
+        "expected KEV suppression warning in stderr, got: {stderr}"
+    );
+
+    let report: Value = serde_json::from_slice(&out.stdout).expect("valid json");
+    assert_eq!(report["findings"].as_array().unwrap().len(), 0);
+    assert_eq!(report["suppressed"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        report["suppressed"][0]["finding"]["rule_id"],
+        "cve/GHSA-kev-7777"
+    );
+}

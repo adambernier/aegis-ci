@@ -60,8 +60,38 @@ aegis-ci scan [PATH] \
   --timeout 10 \
   --offline \
   --strict-network \
-  --exclude tests/fixtures
+  --exclude tests/fixtures \
+  --config .aegis.toml \
+  --no-config \
+  --no-suppressions \
+  --show-suppressed
 ```
+
+### Policy Configuration (`.aegis.toml`)
+
+If `.aegis.toml` exists in the scanned directory (or is passed via `--config`), `aegis-ci` automatically applies its settings—with explicit CLI flags taking precedence:
+
+```toml
+version = 1
+
+[scan]
+fail_on = "high"
+recent_days = 30
+exclude = ["tests/fixtures/adversarial"]
+
+[rules]
+"actions/unpinned-tag" = "low"
+"unicode/zero-width" = "off"
+
+[[suppress]]
+id = "CVE-2025-12345"          # matches rule_id or CVE/GHSA/RUSTSEC/OSV alias
+package = "openssl-sys"
+ecosystem = "crates.io"
+reason = "Only affects TLS server mode; this CLI is client-only"
+expires = "2027-02-01"         # YYYY-MM-DD (UTC); expired entries resurface + warn
+```
+
+Suppressed findings are excluded from exit-code gating, remain auditable in JSON (`suppressed`) and SARIF 2.1.0 (`suppressions`), and trigger warnings when expired or when suppressing a CISA `KEV` finding.
 
 ### Exit Codes
 - `0` — No findings at or above `--fail-on` (default: `high`).
@@ -72,7 +102,7 @@ aegis-ci scan [PATH] \
 
 ## GitHub Actions Usage
 
-`action.yml` is a fast **composite action** that downloads a prebuilt static release binary (falling back to `cargo build --release` when `version: source` or pre-release) and uploads SARIF before enforcing the exit code so findings always appear in the GitHub Security tab.
+`action.yml` is a fast **composite action** that downloads a prebuilt static release binary (falling back to `cargo build --release` when `version: source` or pre-release) and uploads SARIF before enforcing the exit code so findings always appear in the GitHub Security tab. When `fail-on`, `recent-days`, or `timeout` inputs are omitted, `action.yml` defers to `.aegis.toml` (falling back to built-in defaults).
 
 ```yaml
 name: aegis-ci

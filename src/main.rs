@@ -11,12 +11,16 @@ use aegis_ci::checks::cve::{
 use aegis_ci::checks::run_offline_checks;
 use aegis_ci::finding::{OutputFormat, ScanReport, Severity};
 use aegis_ci::inventory::{extract_inventory, has_inventory_files};
+use aegis_ci::policy::{Policy, load_policy};
 use aegis_ci::walk::{WalkOptions, walk_repo};
 use clap::{Args, Parser, Subcommand};
 
 const EXIT_OK: u8 = 0;
 const EXIT_FINDINGS: u8 = 1;
 const EXIT_ERROR: u8 = 2;
+const DEFAULT_FAIL_ON: Severity = Severity::High;
+const DEFAULT_RECENT_DAYS: u64 = 30;
+const DEFAULT_TIMEOUT_SECS: u64 = 10;
 
 #[derive(Debug, Parser)]
 #[command(
@@ -49,17 +53,17 @@ struct ScanArgs {
     #[arg(short, long)]
     output: Option<PathBuf>,
 
-    /// Minimum severity level that causes a non-zero exit code
-    #[arg(long, value_enum, default_value_t = Severity::High)]
-    fail_on: Severity,
+    /// Minimum severity level that causes a non-zero exit code (default: high, or .aegis.toml)
+    #[arg(long, value_enum)]
+    fail_on: Option<Severity>,
 
-    /// Mark CVEs published within this many days as RECENT
-    #[arg(long, default_value_t = 30)]
-    recent_days: u64,
+    /// Mark CVEs published within this many days as RECENT (default: 30, or .aegis.toml)
+    #[arg(long)]
+    recent_days: Option<u64>,
 
-    /// Per-request network timeout in seconds
-    #[arg(long, default_value_t = 10)]
-    timeout: u64,
+    /// Per-request network timeout in seconds (default: 10, or .aegis.toml)
+    #[arg(long)]
+    timeout: Option<u64>,
 
     /// Skip online CVE/KEV checks and run offline static checks only
     #[arg(long)]
@@ -69,9 +73,25 @@ struct ScanArgs {
     #[arg(long)]
     strict_network: bool,
 
-    /// Relative path prefixes to exclude from scanning (repeatable)
+    /// Relative path prefixes to exclude from scanning (repeatable; merged with .aegis.toml)
     #[arg(long)]
     exclude: Vec<String>,
+
+    /// Path to a policy configuration file (defaults to <PATH>/.aegis.toml if present)
+    #[arg(long, conflicts_with = "no_config")]
+    config: Option<PathBuf>,
+
+    /// Ignore any .aegis.toml policy configuration file
+    #[arg(long)]
+    no_config: bool,
+
+    /// Ignore [[suppress]] entries from policy configuration
+    #[arg(long)]
+    no_suppressions: bool,
+
+    /// Print details of suppressed findings in text output
+    #[arg(long)]
+    show_suppressed: bool,
 }
 
 #[tokio::main]
@@ -83,8 +103,38 @@ async fn main() -> ExitCode {
 }
 
 async fn run_scan(args: ScanArgs) -> ExitCode {
+    let loaded_policy = match load_policy(&args.path, args.config.as_deref(), args.no_config) {
+        Ok(loaded) => loaded,
+        Err(err) => {
+            eprintln!("aegis-ci error: {err}");
+            return ExitCode::from(EXIT_ERROR);
+        }
+    };
+    let policy = loaded_policy
+        .as_ref()
+        .map(|(_, p)| p.clone())
+        .unwrap_or_default();
+
+    let fail_on = args
+        .fail_on
+        .or(policy.scan.fail_on)
+        .unwrap_or(DEFAULT_FAIL_ON);
+    let recent_days = args
+        .recent_days
+        .or(policy.scan.recent_days)
+        .unwrap_or(DEFAULT_RECENT_DAYS);
+    let timeout_secs = args
+        .timeout
+        .or(policy.scan.timeout)
+        .unwrap_or(DEFAULT_TIMEOUT_SECS);
+    let offline = args.offline || policy.scan.offline.unwrap_or(false);
+    let strict_network = args.strict_network || policy.scan.strict_network.unwrap_or(false);
+
+    let mut excludes = policy.scan.exclude.clone();
+    excludes.extend(args.exclude.iter().cloned());
+
     let walk_opts = WalkOptions {
-        excludes: args.exclude.clone(),
+        excludes,
         ..WalkOptions::default()
     };
     let walk_result = match walk_repo(&args.path, &walk_opts) {
@@ -98,7 +148,7 @@ async fn run_scan(args: ScanArgs) -> ExitCode {
     let mut report = ScanReport::new(args.path.display().to_string(), walk_result.files.len());
     report.warnings.extend(walk_result.warnings);
 
-    let run_online = !args.offline && has_inventory_files(&walk_result.files);
+    let run_online = !offline && has_inventory_files(&walk_result.files);
     let mut network_errors: usize = 0;
 
     let files = walk_result.files;
@@ -108,8 +158,8 @@ async fn run_scan(args: ScanArgs) -> ExitCode {
                 .unwrap_or_else(|_| DEFAULT_OSV_BASE_URL.to_string()),
             cisa_kev_url: env::var("AEGIS_KEV_URL")
                 .unwrap_or_else(|_| DEFAULT_CISA_KEV_URL.to_string()),
-            recent_days: args.recent_days,
-            timeout: Duration::from_secs(args.timeout),
+            recent_days,
+            timeout: Duration::from_secs(timeout_secs),
             ..CveConfig::default()
         };
 
@@ -182,13 +232,17 @@ async fn run_scan(args: ScanArgs) -> ExitCode {
         report.warnings.extend(inventory.warnings);
     }
 
+    if loaded_policy.is_some() {
+        apply_policy_to_report(&policy, &mut report, !args.no_suppressions);
+    }
+
     report.sort_findings();
 
     for warning in &report.warnings {
         eprintln!("aegis-ci warning: {warning}");
     }
 
-    let rendered = match report.render(args.format) {
+    let rendered = match report.render_with_options(args.format, args.show_suppressed) {
         Ok(text) => text,
         Err(err) => {
             eprintln!("aegis-ci error: failed to render report: {err}");
@@ -214,21 +268,39 @@ async fn run_scan(args: ScanArgs) -> ExitCode {
             );
             return ExitCode::from(EXIT_ERROR);
         }
-        eprintln!(
-            "aegis-ci: wrote {} findings ({} files scanned) to {}",
-            report.findings.len(),
-            report.files_scanned,
-            output_path.display()
-        );
+        if report.suppressed.is_empty() {
+            eprintln!(
+                "aegis-ci: wrote {} findings ({} files scanned) to {}",
+                report.findings.len(),
+                report.files_scanned,
+                output_path.display()
+            );
+        } else {
+            eprintln!(
+                "aegis-ci: wrote {} findings ({} suppressed, {} files scanned) to {}",
+                report.findings.len(),
+                report.suppressed.len(),
+                report.files_scanned,
+                output_path.display()
+            );
+        }
     } else {
         print!("{rendered}");
     }
 
-    if args.strict_network && network_errors > 0 {
+    if strict_network && network_errors > 0 {
         ExitCode::from(EXIT_ERROR)
-    } else if report.exceeds_threshold(args.fail_on) {
+    } else if report.exceeds_threshold(fail_on) {
         ExitCode::from(EXIT_FINDINGS)
     } else {
         ExitCode::from(EXIT_OK)
     }
+}
+
+fn apply_policy_to_report(policy: &Policy, report: &mut ScanReport, apply_suppressions: bool) {
+    let raw_findings = std::mem::take(&mut report.findings);
+    let outcome = policy.apply(raw_findings, apply_suppressions);
+    report.findings = outcome.active;
+    report.suppressed = outcome.suppressed;
+    report.warnings.extend(outcome.warnings);
 }

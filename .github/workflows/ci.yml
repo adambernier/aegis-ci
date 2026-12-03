@@ -36,6 +36,4 @@ jobs:
       - uses: ./
         with:
           version: source
-          fail-on: high
-          exclude: tests/fixtures/adversarial
           upload-sarif: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}

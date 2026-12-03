@@ -1,0 +1,7 @@
+version = 1
+
+[scan]
+fail_on = "high"
+exclude = [
+  "tests/fixtures/adversarial",
+]

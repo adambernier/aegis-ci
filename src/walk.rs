@@ -164,17 +164,24 @@ fn is_binary_file(path: &Path, sniff_bytes: usize) -> std::io::Result<bool> {
     Ok(buf.contains(&0))
 }
 
+pub fn matches_path_prefix(rel_path: &str, raw_pattern: &str) -> bool {
+    let norm_path = rel_path.trim().replace('\\', "/");
+    let norm_path = norm_path.trim_start_matches("./");
+    let pat = raw_pattern.trim().replace('\\', "/");
+    let pat = pat.trim_start_matches("./").trim_end_matches('/');
+    if pat.is_empty() {
+        return false;
+    }
+    norm_path == pat
+        || norm_path
+            .strip_prefix(pat)
+            .is_some_and(|rest| rest.starts_with('/'))
+}
+
 fn is_excluded(rel_path: &str, excludes: &[String]) -> bool {
-    excludes.iter().any(|raw| {
-        let pat = raw.trim().trim_start_matches("./").trim_end_matches('/');
-        if pat.is_empty() {
-            return false;
-        }
-        rel_path == pat
-            || rel_path
-                .strip_prefix(pat)
-                .is_some_and(|rest| rest.starts_with('/'))
-    })
+    excludes
+        .iter()
+        .any(|raw| matches_path_prefix(rel_path, raw))
 }
 
 fn normalize_path(path: &Path) -> String {

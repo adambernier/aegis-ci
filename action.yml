@@ -10,17 +10,17 @@ inputs:
     required: false
     default: "."
   fail-on:
-    description: "Minimum severity threshold that fails the workflow (critical|high|medium|low)"
+    description: "Minimum severity threshold that fails the workflow (critical|high|medium|low); defaults to .aegis.toml or 'high'"
     required: false
-    default: "high"
+    default: ""
   recent-days:
-    description: "Flag CVEs published within this many days as RECENT"
+    description: "Flag CVEs published within this many days as RECENT; defaults to .aegis.toml or 30"
     required: false
-    default: "30"
+    default: ""
   timeout:
-    description: "Per-request network timeout in seconds"
+    description: "Per-request network timeout in seconds; defaults to .aegis.toml or 10"
     required: false
-    default: "10"
+    default: ""
   offline:
     description: "Skip online OSV/CISA KEV lookups and run offline static checks only"
     required: false
@@ -33,6 +33,22 @@ inputs:
     description: "Newline- or comma-separated relative path prefixes to exclude from scanning"
     required: false
     default: ""
+  config:
+    description: "Path to a policy config file (defaults to <path>/.aegis.toml if present)"
+    required: false
+    default: ""
+  no-config:
+    description: "Ignore any .aegis.toml policy configuration file"
+    required: false
+    default: "false"
+  no-suppressions:
+    description: "Ignore [[suppress]] entries from policy configuration"
+    required: false
+    default: "false"
+  show-suppressed:
+    description: "Include suppressed findings details in text output"
+    required: false
+    default: "false"
   format:
     description: "Report format when upload-sarif is false (text|json|sarif)"
     required: false
@@ -129,6 +145,10 @@ runs:
         OFFLINE: ${{ inputs.offline }}
         STRICT_NETWORK: ${{ inputs.strict-network }}
         EXCLUDE: ${{ inputs.exclude }}
+        CONFIG: ${{ inputs.config }}
+        NO_CONFIG: ${{ inputs.no-config }}
+        NO_SUPPRESSIONS: ${{ inputs.no-suppressions }}
+        SHOW_SUPPRESSED: ${{ inputs.show-suppressed }}
         FORMAT: ${{ inputs.format }}
         SARIF_FILE: ${{ inputs.sarif-file }}
         UPLOAD_SARIF: ${{ inputs.upload-sarif }}
@@ -137,11 +157,29 @@ runs:
 
         args=(
           scan "${SCAN_PATH}"
-          --fail-on "${FAIL_ON}"
-          --recent-days "${RECENT_DAYS}"
-          --timeout "${TIMEOUT}"
         )
 
+        if [[ -n "${FAIL_ON}" ]]; then
+          args+=(--fail-on "${FAIL_ON}")
+        fi
+        if [[ -n "${RECENT_DAYS}" ]]; then
+          args+=(--recent-days "${RECENT_DAYS}")
+        fi
+        if [[ -n "${TIMEOUT}" ]]; then
+          args+=(--timeout "${TIMEOUT}")
+        fi
+        if [[ -n "${CONFIG}" ]]; then
+          args+=(--config "${CONFIG}")
+        fi
+        if [[ "${NO_CONFIG}" == "true" ]]; then
+          args+=(--no-config)
+        fi
+        if [[ "${NO_SUPPRESSIONS}" == "true" ]]; then
+          args+=(--no-suppressions)
+        fi
+        if [[ "${SHOW_SUPPRESSED}" == "true" ]]; then
+          args+=(--show-suppressed)
+        fi
         if [[ "${OFFLINE}" == "true" ]]; then
           args+=(--offline)
         fi
