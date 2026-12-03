@@ -588,16 +588,12 @@ fn looks_like_hardcoded_secret(val: &str) -> bool {
         return false;
     }
     let upper = trimmed.to_ascii_uppercase();
-    if upper.contains("YOUR_")
+    !(upper.contains("YOUR_")
         || upper.contains("CHANGEME")
         || upper.contains("REPLACE")
         || upper.contains("EXAMPLE")
         || upper.contains("PLACEHOLDER")
-        || upper.contains("DUMMY")
-    {
-        return false;
-    }
-    true
+        || upper.contains("DUMMY"))
 }
 
 fn byte_offset_to_line(content: &str, byte_offset: usize) -> usize {

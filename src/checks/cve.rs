@@ -387,7 +387,7 @@ pub async fn audit_components(
     // 4. Deduplicate mirror advisories (e.g. GHSA + RUSTSEC/PYSEC sharing a CVE alias)
     //    and build normalized findings enriched with KEV, RECENT urgency, and upgrade versions.
     let now = Utc::now();
-    for ((_, comps), vuln_ids) in grouped.iter().zip(matches_per_group.into_iter()) {
+    for ((_, comps), vuln_ids) in grouped.iter().zip(matches_per_group) {
         if vuln_ids.is_empty() {
             continue;
         }
