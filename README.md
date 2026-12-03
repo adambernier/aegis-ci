@@ -5,8 +5,7 @@
 
 **A fast, single-binary Rust security scanner and GitHub Action built to defend open-source repositories against AI-era threats and rapidly weaponized 1-day CVEs.**
 
-> **Status:** Early development / active implementation. See [PLAN.md](./PLAN.md) for the full architecture and roadmap.
-> **Development note:** This project is designed and developed using **Google Gemini**.
+> **Development note:** Designed and developed using **Google Gemini**. See [PLAN.md](./PLAN.md) for the full architecture and Phase 2+ roadmap.
 
 ---
 
@@ -15,8 +14,8 @@
 AI lowers the cost of attacking open-source repositories in two distinct ways:
 
 1. **AI-Era Repository & Agent Poisoning**
-   - **Hidden Unicode & Steganography:** Trojan Source BiDi overrides, invisible zero-width characters, variation-selector payloads, and Unicode Tag blocks (`U+E0000–U+E007F`) smuggled into code, docs, or PRs to hide malicious code or prompt injections from human reviewers.
-   - **Prompt Injection & Rules-File Backdoors:** Malicious instructions or unsafe MCP tool definitions hidden inside agent configuration files (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `.cursorrules`, `.cursor/rules/**`, `.windsurfrules`, `.github/copilot-instructions.md`, `.mcp.json`, `.claude/**`).
+   - **Hidden Unicode & Steganography:** Trojan Source BiDi overrides, invisible zero-width characters, variation-selector payloads (`U+FE00..=U+FE0F`, `U+E0100..=U+E01EF`), and Unicode Tag blocks (`U+E0000–U+E007F`) smuggled into code, docs, or PRs to hide malicious code or prompt injections from human reviewers.
+   - **Prompt Injection & Rules-File Backdoors:** Malicious instructions, hidden HTML-comment directives, obfuscated shell/exfiltration commands, or unsafe MCP tool definitions inside agent configuration files (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `.cursorrules`, `.cursor/rules/**`, `.windsurfrules`, `.github/copilot-instructions.md`, `.github/instructions/*.instructions.md`, `.mcp.json`, `.vscode/mcp.json`, `.claude/**`).
 2. **AI-Accelerated 1-Day CVE Exploitation**
    - Newly disclosed vulnerabilities can be weaponized within hours against unpatched dependencies and CI/CD workflows—even when no new PR is opened.
 
@@ -24,24 +23,33 @@ AI lowers the cost of attacking open-source repositories in two distinct ways:
 
 ---
 
-## Planned v1 Capabilities
+## v1 Capabilities
 
 | Check | Mode | What It Catches |
 | --- | --- | --- |
-| **Hidden Unicode & Steganography** | Offline | BiDi overrides, suspicious zero-width/format chars, variation-selector stego, and decoded Unicode Tag-block ASCII payloads. |
-| **AI Agent Config & MCP Hygiene** | Offline | Instruction overrides, hidden HTML-comment directives, obfuscated shell/exfiltration commands, and risky MCP entries (`npx -y`, `uvx`, `sh -c`). |
-| **Recent & Exploited CVE Audit** | Online (skippable via `--offline`) | Known vulnerabilities across Rust, JS/TS, Python, Go, and GitHub Actions workflows via OSV, enriched with **CISA KEV** (`KEV`) and **`RECENT`** 1-day urgency tags plus earliest fixed versions. |
+| **Hidden Unicode & Steganography** | Offline | BiDi overrides (`High`), suspicious zero-width/format chars (`Medium`), variation-selector stego (`Critical`), and decoded Unicode Tag-block ASCII payloads (`Critical`). |
+| **AI Agent Config & MCP Hygiene** | Offline | Instruction overrides (`Critical`), hidden HTML-comment directives (`Critical`), piped/base64 shell & credential exfiltration (`Critical`), risky Claude permission bypasses (`High`), and unsafe MCP definitions (raw shell wrappers, unpinned `npx`/`uvx`/`pnpx`/`bunx`/`pipx` runners, insecure/tunnel URLs, hardcoded secrets). |
+| **Recent & Exploited CVE Audit** | Online (skippable via `--offline`) | Known vulnerabilities across Rust, JS/TS, Python, Go, and GitHub Actions workflows via OSV (`querybatch` + `/v1/vulns/{id}` hydration), enriched with **CISA KEV** (`KEV`, `Critical`) and **`RECENT`** 1-day urgency tags (`High+`) plus earliest fixed versions. |
 
-### Supported Ecosystems & Configs (v1)
+### Supported Ecosystems & Configs
 - **Rust:** `Cargo.lock`
-- **JavaScript / TypeScript:** `package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`
-- **Python:** `uv.lock`, `poetry.lock`, `requirements.txt`
-- **Go:** `go.mod` (with `go.sum` fallback when no sibling `go.mod` is present)
-- **GitHub Actions:** `.github/workflows/*.{yml,yaml}` (CVE checks + unpinned mutable tag/branch warnings)
+- **JavaScript / TypeScript:** `package-lock.json` (v1–v3), `pnpm-lock.yaml` (v6 & v9), `yarn.lock` (v1 & Berry v2+)
+- **Python:** `uv.lock`, `poetry.lock`, `requirements*.txt`
+- **Go:** `go.mod` (primary, including `replace` directives; `go.sum` fallback when no sibling `go.mod` is present)
+- **GitHub Actions:** `.github/workflows/*.{yml,yaml}` (OSV lookup + unpinned mutable tag `Medium` / floating branch `High` warnings)
 
 ---
 
-## Planned CLI Usage
+## Quick Start (Local CLI)
+
+Build from source (requires Rust 1.85+ / 2024 edition):
+
+```bash
+cargo build --release
+./target/release/aegis-ci scan /path/to/repo
+```
+
+### CLI Options
 
 ```bash
 aegis-ci scan [PATH] \
@@ -51,7 +59,8 @@ aegis-ci scan [PATH] \
   --recent-days 30 \
   --timeout 10 \
   --offline \
-  --strict-network
+  --strict-network \
+  --exclude tests/fixtures
 ```
 
 ### Exit Codes
@@ -61,9 +70,9 @@ aegis-ci scan [PATH] \
 
 ---
 
-## Planned GitHub Actions Usage
+## GitHub Actions Usage
 
-### Pull Request Gate (with SARIF upload)
+`action.yml` is a fast **composite action** that downloads a prebuilt static release binary (falling back to `cargo build --release` when `version: source` or pre-release) and uploads SARIF before enforcing the exit code so findings always appear in the GitHub Security tab.
 
 ```yaml
 name: aegis-ci
@@ -84,7 +93,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: adambernier/aegis-ci@v0
+      - uses: adambernier/aegis-ci@main
         with:
           fail-on: high
           upload-sarif: true
@@ -94,4 +103,4 @@ jobs:
 
 ## Roadmap
 
-See [PLAN.md](./PLAN.md) for the detailed architecture, severity model, v1 implementation milestones, and Phase 2+ roadmap (git diff-only mode, PR/issue metadata scanning, EPSS enrichment, `.aegis.toml` policy files, and build-hook supply-chain checks).
+See [PLAN.md](./PLAN.md) for the Phase 2+ roadmap (git diff-only mode, PR/issue metadata scanning, EPSS enrichment & offline OSV cache, `.aegis.toml` policy configuration, and build-hook supply-chain checks).

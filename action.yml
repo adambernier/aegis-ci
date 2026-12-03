@@ -1,0 +1,187 @@
+name: "aegis-ci"
+description: "Fast single-binary Rust security scanner defending open-source repositories against AI-era threats and 1-day CVEs"
+branding:
+  icon: "shield"
+  color: "blue"
+
+inputs:
+  path:
+    description: "Repository or file path to scan"
+    required: false
+    default: "."
+  fail-on:
+    description: "Minimum severity threshold that fails the workflow (critical|high|medium|low)"
+    required: false
+    default: "high"
+  recent-days:
+    description: "Flag CVEs published within this many days as RECENT"
+    required: false
+    default: "30"
+  timeout:
+    description: "Per-request network timeout in seconds"
+    required: false
+    default: "10"
+  offline:
+    description: "Skip online OSV/CISA KEV lookups and run offline static checks only"
+    required: false
+    default: "false"
+  strict-network:
+    description: "Exit with code 2 if an online advisory lookup fails"
+    required: false
+    default: "false"
+  exclude:
+    description: "Newline- or comma-separated relative path prefixes to exclude from scanning"
+    required: false
+    default: ""
+  format:
+    description: "Report format when upload-sarif is false (text|json|sarif)"
+    required: false
+    default: "text"
+  sarif-file:
+    description: "Output SARIF file path when upload-sarif is true"
+    required: false
+    default: "aegis-ci.sarif"
+  upload-sarif:
+    description: "Generate SARIF and upload results to the GitHub Security tab"
+    required: false
+    default: "true"
+  version:
+    description: "Release tag to download (e.g., v0.1.0, latest) or 'source' to build via cargo"
+    required: false
+    default: "latest"
+
+outputs:
+  exit-code:
+    description: "Exit code returned by aegis-ci (0 = pass, 1 = findings >= fail-on, 2 = error)"
+    value: ${{ steps.scan.outputs.exit-code }}
+  sarif-file:
+    description: "Path to the generated SARIF file (if upload-sarif is true)"
+    value: ${{ steps.scan.outputs.sarif-file }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Install or build aegis-ci
+      id: install
+      shell: bash
+      env:
+        AEGIS_VERSION: ${{ inputs.version }}
+        ACTION_PATH: ${{ github.action_path }}
+        RUNNER_OS_NAME: ${{ runner.os }}
+        RUNNER_ARCH_NAME: ${{ runner.arch }}
+      run: |
+        set -euo pipefail
+
+        if command -v aegis-ci >/dev/null 2>&1 && [[ "${AEGIS_VERSION}" == "latest" ]]; then
+          echo "bin=$(command -v aegis-ci)" >> "${GITHUB_OUTPUT}"
+          exit 0
+        fi
+
+        target=""
+        case "${RUNNER_OS_NAME}:${RUNNER_ARCH_NAME}" in
+          Linux:X64)   target="x86_64-unknown-linux-gnu" ;;
+          Linux:ARM64) target="aarch64-unknown-linux-gnu" ;;
+          macOS:X64)   target="x86_64-apple-darwin" ;;
+          macOS:ARM64) target="aarch64-apple-darwin" ;;
+        esac
+
+        install_dir="${RUNNER_TEMP}/aegis-ci-bin"
+        mkdir -p "${install_dir}"
+
+        downloaded=false
+        if [[ "${AEGIS_VERSION}" != "source" && -n "${target}" ]]; then
+          asset="aegis-ci-${target}.tar.gz"
+          if [[ "${AEGIS_VERSION}" == "latest" ]]; then
+            url="https://github.com/adambernier/aegis-ci/releases/latest/download/${asset}"
+          else
+            url="https://github.com/adambernier/aegis-ci/releases/download/${AEGIS_VERSION}/${asset}"
+          fi
+
+          if curl -fsSL "${url}" -o "${install_dir}/${asset}" 2>/dev/null; then
+            tar -xzf "${install_dir}/${asset}" -C "${install_dir}"
+            chmod +x "${install_dir}/aegis-ci"
+            downloaded=true
+          else
+            echo "::notice::Prebuilt binary not available at ${url}; falling back to cargo build."
+          fi
+        fi
+
+        if [[ "${downloaded}" != "true" ]]; then
+          if ! command -v cargo >/dev/null 2>&1; then
+            echo "::error::cargo is required to build aegis-ci from source when no prebuilt release binary is available."
+            exit 2
+          fi
+          cargo build --release --manifest-path "${ACTION_PATH}/Cargo.toml"
+          cp "${ACTION_PATH}/target/release/aegis-ci" "${install_dir}/aegis-ci"
+        fi
+
+        echo "bin=${install_dir}/aegis-ci" >> "${GITHUB_OUTPUT}"
+
+    - name: Run aegis-ci scan
+      id: scan
+      shell: bash
+      env:
+        AEGIS_BIN: ${{ steps.install.outputs.bin }}
+        SCAN_PATH: ${{ inputs.path }}
+        FAIL_ON: ${{ inputs.fail-on }}
+        RECENT_DAYS: ${{ inputs.recent-days }}
+        TIMEOUT: ${{ inputs.timeout }}
+        OFFLINE: ${{ inputs.offline }}
+        STRICT_NETWORK: ${{ inputs.strict-network }}
+        EXCLUDE: ${{ inputs.exclude }}
+        FORMAT: ${{ inputs.format }}
+        SARIF_FILE: ${{ inputs.sarif-file }}
+        UPLOAD_SARIF: ${{ inputs.upload-sarif }}
+      run: |
+        set -uo pipefail
+
+        args=(
+          scan "${SCAN_PATH}"
+          --fail-on "${FAIL_ON}"
+          --recent-days "${RECENT_DAYS}"
+          --timeout "${TIMEOUT}"
+        )
+
+        if [[ "${OFFLINE}" == "true" ]]; then
+          args+=(--offline)
+        fi
+        if [[ "${STRICT_NETWORK}" == "true" ]]; then
+          args+=(--strict-network)
+        fi
+
+        if [[ -n "${EXCLUDE}" ]]; then
+          while IFS= read -r item; do
+            item="${item#"${item%%[![:space:]]*}"}"
+            item="${item%"${item##*[![:space:]]}"}"
+            if [[ -n "${item}" ]]; then
+              args+=(--exclude "${item}")
+            fi
+          done < <(printf '%s\n' "${EXCLUDE}" | tr ',' '\n')
+        fi
+
+        if [[ "${UPLOAD_SARIF}" == "true" ]]; then
+          args+=(--format sarif --output "${SARIF_FILE}")
+          echo "sarif-file=${SARIF_FILE}" >> "${GITHUB_OUTPUT}"
+        else
+          args+=(--format "${FORMAT}")
+        fi
+
+        set +e
+        "${AEGIS_BIN}" "${args[@]}"
+        rc=$?
+        set -e
+
+        echo "exit-code=${rc}" >> "${GITHUB_OUTPUT}"
+
+    - name: Upload SARIF to GitHub Security tab
+      if: inputs.upload-sarif == 'true' && hashFiles(inputs.sarif-file) != ''
+      uses: github/codeql-action/upload-sarif@v3
+      with:
+        sarif_file: ${{ inputs.sarif-file }}
+
+    - name: Enforce aegis-ci exit code
+      shell: bash
+      env:
+        SCAN_EXIT_CODE: ${{ steps.scan.outputs.exit-code }}
+      run: |
+        exit "${SCAN_EXIT_CODE}"

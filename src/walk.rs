@@ -24,6 +24,7 @@ pub enum WalkError {
 pub struct WalkOptions {
     pub max_file_size: u64,
     pub binary_sniff_bytes: usize,
+    pub excludes: Vec<String>,
 }
 
 impl Default for WalkOptions {
@@ -31,6 +32,7 @@ impl Default for WalkOptions {
         Self {
             max_file_size: DEFAULT_MAX_FILE_SIZE,
             binary_sniff_bytes: DEFAULT_BINARY_SNIFF_BYTES,
+            excludes: Vec::new(),
         }
     }
 }
@@ -113,6 +115,10 @@ pub fn walk_repo(root: &Path, opts: &WalkOptions) -> Result<WalkResult, WalkErro
             .map(normalize_path)
             .unwrap_or_else(|_| normalize_path(path));
 
+        if is_excluded(&rel, &opts.excludes) {
+            continue;
+        }
+
         inspect_file(path, rel, meta.len(), opts, &mut result);
     }
 
@@ -158,6 +164,19 @@ fn is_binary_file(path: &Path, sniff_bytes: usize) -> std::io::Result<bool> {
     Ok(buf.contains(&0))
 }
 
+fn is_excluded(rel_path: &str, excludes: &[String]) -> bool {
+    excludes.iter().any(|raw| {
+        let pat = raw.trim().trim_start_matches("./").trim_end_matches('/');
+        if pat.is_empty() {
+            return false;
+        }
+        rel_path == pat
+            || rel_path
+                .strip_prefix(pat)
+                .is_some_and(|rest| rest.starts_with('/'))
+    })
+}
+
 fn normalize_path(path: &Path) -> String {
     path.components()
         .filter_map(|c| match c {
@@ -192,9 +211,13 @@ mod tests {
         fs::write(root.join("image.bin"), [0x89, 0x50, 0x4E, 0x47, 0x00, 0x01]).unwrap();
         fs::write(root.join("big.txt"), "a".repeat(256)).unwrap();
 
+        fs::create_dir_all(root.join("excluded/sub")).unwrap();
+        fs::write(root.join("excluded/sub/secret.md"), "skip me\n").unwrap();
+
         let opts = WalkOptions {
             max_file_size: 128,
             binary_sniff_bytes: 64,
+            excludes: vec!["excluded".to_string()],
         };
         let res = walk_repo(root, &opts).expect("walk succeeds");
 

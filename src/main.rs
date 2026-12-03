@@ -68,6 +68,10 @@ struct ScanArgs {
     /// Exit with code 2 if an online advisory lookup fails
     #[arg(long)]
     strict_network: bool,
+
+    /// Relative path prefixes to exclude from scanning (repeatable)
+    #[arg(long)]
+    exclude: Vec<String>,
 }
 
 #[tokio::main]
@@ -79,7 +83,11 @@ async fn main() -> ExitCode {
 }
 
 async fn run_scan(args: ScanArgs) -> ExitCode {
-    let walk_result = match walk_repo(&args.path, &WalkOptions::default()) {
+    let walk_opts = WalkOptions {
+        excludes: args.exclude.clone(),
+        ..WalkOptions::default()
+    };
+    let walk_result = match walk_repo(&args.path, &walk_opts) {
         Ok(res) => res,
         Err(err) => {
             eprintln!("aegis-ci error: {err}");

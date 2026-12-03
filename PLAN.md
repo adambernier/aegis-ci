@@ -101,7 +101,8 @@ aegis-ci scan [PATH] \
   --recent-days 30 \
   --timeout 10 \
   --offline \
-  --strict-network
+  --strict-network \
+  --exclude <PATH_PREFIX>
 ```
 
 - `--output` (`-o`): Writes the formatted report (`text`, `json`, or `sarif`) to a file path instead of `stdout`, keeping diagnostics and warnings on `stderr`.
