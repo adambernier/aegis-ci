@@ -1,0 +1,17 @@
+[package]
+name = "aegis-ci"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Fast single-binary Rust security scanner defending open-source repositories against AI-era threats and 1-day CVEs"
+repository = "https://github.com/adambernier/aegis-ci"
+
+[dependencies]
+clap = { version = "4", features = ["derive"] }
+ignore = "0.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+
+[dev-dependencies]
+tempfile = "3"
