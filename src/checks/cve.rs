@@ -16,14 +16,19 @@ use crate::inventory::Component;
 pub const DEFAULT_OSV_BASE_URL: &str = "https://api.osv.dev";
 pub const DEFAULT_CISA_KEV_URL: &str =
     "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json";
+pub const DEFAULT_FIRST_EPSS_URL: &str = "https://api.first.org/data/v1/epss";
+pub const DEFAULT_EPSS_THRESHOLD: f64 = 0.50;
 
 const OSV_BATCH_LIMIT: usize = 1000;
+const EPSS_BATCH_LIMIT: usize = 80;
 const DEFAULT_MAX_HYDRATION_CONCURRENCY: usize = 12;
 
 #[derive(Debug, Clone)]
 pub struct CveConfig {
     pub osv_base_url: String,
     pub cisa_kev_url: String,
+    pub first_epss_url: Option<String>,
+    pub epss_threshold: f64,
     pub recent_days: u64,
     pub timeout: Duration,
     pub max_hydration_concurrency: usize,
@@ -34,11 +39,53 @@ impl Default for CveConfig {
         Self {
             osv_base_url: DEFAULT_OSV_BASE_URL.to_string(),
             cisa_kev_url: DEFAULT_CISA_KEV_URL.to_string(),
+            first_epss_url: Some(DEFAULT_FIRST_EPSS_URL.to_string()),
+            epss_threshold: DEFAULT_EPSS_THRESHOLD,
             recent_days: 30,
             timeout: Duration::from_secs(10),
             max_hydration_concurrency: DEFAULT_MAX_HYDRATION_CONCURRENCY,
         }
     }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct EpssCatalog {
+    entries: HashMap<String, EpssEntry>,
+}
+
+impl EpssCatalog {
+    pub fn get(&self, cve_id: &str) -> Option<&EpssEntry> {
+        self.entries.get(&cve_id.to_ascii_uppercase())
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct EpssEntry {
+    pub cve: String,
+    pub epss: f64,
+    pub percentile: Option<f64>,
+}
+
+#[derive(Debug, Deserialize)]
+struct EpssResponse {
+    #[serde(default)]
+    data: Vec<EpssRawItem>,
+}
+
+#[derive(Debug, Deserialize)]
+struct EpssRawItem {
+    cve: String,
+    epss: Value,
+    #[serde(default)]
+    percentile: Option<Value>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -384,8 +431,44 @@ pub async fn audit_components(
     )
     .await;
 
-    // 4. Deduplicate mirror advisories (e.g. GHSA + RUSTSEC/PYSEC sharing a CVE alias)
-    //    and build normalized findings enriched with KEV, RECENT urgency, and upgrade versions.
+    // 4. Batch-query FIRST EPSS only for matched `CVE-*` IDs (0 requests when no CVEs matched).
+    let mut matched_cves: BTreeSet<String> = BTreeSet::new();
+    for id in &unique_vuln_ids {
+        let upper = id.to_ascii_uppercase();
+        if upper.starts_with("CVE-") {
+            matched_cves.insert(upper);
+        }
+    }
+    for detail in hydrated.values() {
+        for alias in &detail.aliases {
+            let upper = alias.to_ascii_uppercase();
+            if upper.starts_with("CVE-") {
+                matched_cves.insert(upper);
+            }
+        }
+    }
+
+    let epss = match config
+        .first_epss_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(url) if !matched_cves.is_empty() => {
+            fetch_first_epss(
+                client,
+                url,
+                &matched_cves,
+                &mut result.warnings,
+                &mut result.network_errors,
+            )
+            .await
+        }
+        _ => EpssCatalog::default(),
+    };
+
+    // 5. Deduplicate mirror advisories (e.g. GHSA + RUSTSEC/PYSEC sharing a CVE alias)
+    //    and build normalized findings enriched with MALWARE, KEV, EPSS, RECENT urgency, and fixes.
     let now = Timestamp::now();
     for ((_, comps), vuln_ids) in grouped.iter().zip(matches_per_group) {
         if vuln_ids.is_empty() {
@@ -407,14 +490,91 @@ pub async fn audit_components(
                     &cluster,
                     &hydrated,
                     kev,
+                    &epss,
                     now,
                     config.recent_days,
+                    config.epss_threshold,
                 ));
             }
         }
     }
 
     result
+}
+
+/// Batch-query the FIRST EPSS API (`?cve=CVE-...,CVE-...`) for exploitation probabilities.
+pub async fn fetch_first_epss(
+    client: &Client,
+    base_url: &str,
+    cve_ids: &BTreeSet<String>,
+    warnings: &mut Vec<String>,
+    network_errors: &mut usize,
+) -> EpssCatalog {
+    let mut entries = HashMap::new();
+    let list: Vec<&str> = cve_ids.iter().map(String::as_str).collect();
+    let sep = if base_url.contains('?') { '&' } else { '?' };
+
+    for (chunk_idx, chunk) in list.chunks(EPSS_BATCH_LIMIT).enumerate() {
+        let query = chunk.join(",");
+        let url = format!("{base_url}{sep}cve={query}");
+        match client.get(&url).send().await {
+            Ok(resp) => {
+                let status = resp.status();
+                if !status.is_success() {
+                    warnings.push(format!(
+                        "FIRST EPSS endpoint (chunk {}) returned HTTP {status}; continuing without EPSS enrichment",
+                        chunk_idx + 1
+                    ));
+                    *network_errors += 1;
+                    continue;
+                }
+                match resp.json::<EpssResponse>().await {
+                    Ok(body) => {
+                        for item in body.data {
+                            let Some(score) = parse_json_f64(&item.epss) else {
+                                continue;
+                            };
+                            let percentile = item.percentile.as_ref().and_then(parse_json_f64);
+                            let cve = item.cve.trim().to_ascii_uppercase();
+                            entries.insert(
+                                cve.clone(),
+                                EpssEntry {
+                                    cve,
+                                    epss: score,
+                                    percentile,
+                                },
+                            );
+                        }
+                    }
+                    Err(err) => {
+                        warnings.push(format!(
+                            "failed to decode FIRST EPSS response (chunk {}): {err}; continuing without EPSS enrichment",
+                            chunk_idx + 1
+                        ));
+                        *network_errors += 1;
+                    }
+                }
+            }
+            Err(err) => {
+                warnings.push(format!(
+                    "FIRST EPSS request failed (chunk {}): {err}; continuing without EPSS enrichment",
+                    chunk_idx + 1
+                ));
+                *network_errors += 1;
+            }
+        }
+    }
+
+    EpssCatalog { entries }
+}
+
+fn parse_json_f64(val: &Value) -> Option<f64> {
+    let parsed = match val {
+        Value::Number(n) => n.as_f64(),
+        Value::String(s) => s.trim().parse::<f64>().ok(),
+        _ => None,
+    }?;
+    (parsed.is_finite() && (0.0..=1.0).contains(&parsed)).then_some(parsed)
 }
 
 async fn hydrate_vulns(
@@ -526,13 +686,16 @@ fn cluster_advisories(
     clusters
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_merged_cve_finding(
     comp: &Component,
     cluster_ids: &[String],
     hydrated: &HashMap<String, OsvVulnDetail>,
     kev: &KevCatalog,
+    epss: &EpssCatalog,
     now: Timestamp,
     recent_days: u64,
+    epss_threshold: f64,
 ) -> Finding {
     // Pick the best primary advisory ID: MAL-* malware advisories first, then highest base
     // severity, then non-empty summary, then deterministic preference (MAL -> GHSA -> ecosystem -> CVE).
@@ -627,6 +790,11 @@ fn build_merged_cve_finding(
     let cve_vec: Vec<String> = cve_ids.into_iter().collect();
     let aliases_vec: Vec<String> = all_aliases.into_iter().collect();
     let kev_entry = cve_vec.iter().find_map(|cve| kev.get(cve));
+    let epss_entry = cve_vec
+        .iter()
+        .filter_map(|cve| epss.get(cve))
+        .max_by(|a, b| a.epss.total_cmp(&b.epss));
+    let is_high_epss = !all_informational && epss_entry.is_some_and(|e| e.epss >= epss_threshold);
 
     let recent_window =
         SignedDuration::from_secs(recent_days.saturating_mul(86_400).min(i64::MAX as u64) as i64);
@@ -643,6 +811,9 @@ fn build_merged_cve_finding(
     if kev_entry.is_some() {
         urgency.push(Urgency::Kev);
     }
+    if is_high_epss {
+        urgency.push(Urgency::Epss);
+    }
     if is_recent {
         urgency.push(Urgency::Recent);
     }
@@ -654,7 +825,7 @@ fn build_merged_cve_finding(
     };
     if is_malware || kev_entry.is_some() {
         severity = Severity::Critical;
-    } else if is_recent && severity < Severity::High {
+    } else if (is_high_epss || is_recent) && severity < Severity::High {
         severity = Severity::High;
     }
 
@@ -711,6 +882,16 @@ fn build_merged_cve_finding(
                 .map(|d| format!(" since {d}"))
                 .unwrap_or_default()
         ));
+    }
+    if is_high_epss && let Some(e) = epss_entry {
+        match e.percentile {
+            Some(pct) => message.push_str(&format!(
+                " [EPSS: {:.1}% ({:.0}th pct)]",
+                e.epss * 100.0,
+                pct * 100.0
+            )),
+            None => message.push_str(&format!(" [EPSS: {:.1}%]", e.epss * 100.0)),
+        }
     }
 
     let remediation = if is_malware {
@@ -775,6 +956,8 @@ fn build_merged_cve_finding(
             "malicious_package": is_malware,
             "cisa_kev": kev_entry.is_some(),
             "kev_ransomware_use": kev_entry.and_then(|k| k.known_ransomware_campaign_use.as_deref()),
+            "epss": epss_entry.map(|e| e.epss),
+            "epss_percentile": epss_entry.and_then(|e| e.percentile),
         })),
     }
 }

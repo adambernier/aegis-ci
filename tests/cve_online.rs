@@ -157,9 +157,11 @@ async fn osv_hydration_and_cisa_kev_and_recent_enrichment() {
     let cfg = CveConfig {
         osv_base_url: base_url.clone(),
         cisa_kev_url: format!("{base_url}/kev.json"),
+        first_epss_url: None,
         recent_days: 30,
         timeout: Duration::from_secs(5),
         max_hydration_concurrency: 4,
+        ..CveConfig::default()
     };
 
     let res = run_cve_scan(&components, &cfg).await;
@@ -366,9 +368,11 @@ async fn deduplicates_mirror_advisories_avoids_downgrades_and_rates_unmaintained
     let cfg = CveConfig {
         osv_base_url: base_url.clone(),
         cisa_kev_url: format!("{base_url}/kev.json"),
+        first_epss_url: None,
         recent_days: 30,
         timeout: Duration::from_secs(5),
         max_hydration_concurrency: 4,
+        ..CveConfig::default()
     };
 
     let res = run_cve_scan(&components, &cfg).await;
@@ -470,6 +474,7 @@ expires = "2099-12-31"
         Command::new(env!("CARGO_BIN_EXE_aegis-ci"))
             .env("AEGIS_OSV_URL", &url_clone)
             .env("AEGIS_KEV_URL", format!("{url_clone}/kev.json"))
+            .env("AEGIS_EPSS_URL", "off")
             .args(["scan", "--format", "json"])
             .arg(&target)
             .output()
@@ -575,9 +580,11 @@ async fn elevates_osv_mal_advisories_to_critical_with_malware_urgency() {
     let cfg = CveConfig {
         osv_base_url: base_url.clone(),
         cisa_kev_url: format!("{base_url}/kev.json"),
+        first_epss_url: None,
         recent_days: 30,
         timeout: Duration::from_secs(5),
         max_hydration_concurrency: 4,
+        ..CveConfig::default()
     };
 
     let res = run_cve_scan(&components, &cfg).await;
@@ -633,5 +640,144 @@ async fn elevates_osv_mal_advisories_to_critical_with_malware_urgency() {
     assert_eq!(
         hijacked.details.as_ref().unwrap()["related_ids"],
         json!(["GHSA-hijack-2002"])
+    );
+}
+
+#[tokio::test]
+async fn enriches_cves_with_first_epss_and_elevates_high_probability_findings() {
+    let old_published = (Timestamp::now() - SignedDuration::from_hours(300 * 24)).to_string();
+
+    let base_url = spawn_mock_server(Arc::new(move |method, path| match (method, path) {
+        ("GET", "/kev.json") => (200, json!({ "vulnerabilities": [] }).to_string()),
+        ("POST", "/v1/querybatch") => (
+            200,
+            json!({
+                "results": [
+                    { "vulns": [{ "id": "GHSA-epss-high" }] },
+                    { "vulns": [{ "id": "GHSA-epss-low" }] }
+                ]
+            })
+            .to_string(),
+        ),
+        ("GET", "/v1/vulns/GHSA-epss-high") => (
+            200,
+            json!({
+                "id": "GHSA-epss-high",
+                "summary": "Actively weaponized medium-CVSS parser bug",
+                "aliases": ["CVE-2025-8001"],
+                "published": old_published,
+                "database_specific": { "severity": "MODERATE" }
+            })
+            .to_string(),
+        ),
+        ("GET", "/v1/vulns/GHSA-epss-low") => (
+            200,
+            json!({
+                "id": "GHSA-epss-low",
+                "summary": "Rarely exploited moderate bug",
+                "aliases": ["CVE-2025-8002"],
+                "published": old_published,
+                "database_specific": { "severity": "MODERATE" }
+            })
+            .to_string(),
+        ),
+        ("GET", p) if p.starts_with("/epss?cve=") => (
+            200,
+            json!({
+                "status": "OK",
+                "data": [
+                    {
+                        "cve": "CVE-2025-8001",
+                        "epss": "0.784000000",
+                        "percentile": "0.991200000"
+                    },
+                    {
+                        "cve": "CVE-2025-8002",
+                        "epss": "0.015000000",
+                        "percentile": "0.420000000"
+                    }
+                ]
+            })
+            .to_string(),
+        ),
+        _ => (404, "{}".to_string()),
+    }))
+    .await;
+
+    let components = vec![
+        Component {
+            ecosystem: Ecosystem::Npm,
+            name: "hot-pkg".to_string(),
+            version: "1.0.0".to_string(),
+            commit: None,
+            path: "package-lock.json".to_string(),
+            line: Some(10),
+        },
+        Component {
+            ecosystem: Ecosystem::Npm,
+            name: "cold-pkg".to_string(),
+            version: "1.0.0".to_string(),
+            commit: None,
+            path: "package-lock.json".to_string(),
+            line: Some(20),
+        },
+    ];
+
+    let cfg = CveConfig {
+        osv_base_url: base_url.clone(),
+        cisa_kev_url: format!("{base_url}/kev.json"),
+        first_epss_url: Some(format!("{base_url}/epss")),
+        epss_threshold: 0.50,
+        recent_days: 30,
+        timeout: Duration::from_secs(5),
+        max_hydration_concurrency: 4,
+    };
+
+    let res = run_cve_scan(&components, &cfg).await;
+    assert_eq!(res.network_errors, 0, "warnings: {:?}", res.warnings);
+    assert_eq!(res.findings.len(), 2);
+
+    // High EPSS (78.4% >= 50%) elevates Medium -> High and tags [EPSS]
+    let hot = res
+        .findings
+        .iter()
+        .find(|f| f.rule_id == "cve/GHSA-epss-high")
+        .expect("hot finding");
+    assert_eq!(hot.severity, Severity::High);
+    assert_eq!(hot.urgency, vec![Urgency::Epss]);
+    assert!(
+        hot.message.contains("[EPSS: 78.4% (99th pct)]"),
+        "msg: {}",
+        hot.message
+    );
+    assert_eq!(hot.details.as_ref().unwrap()["epss"], json!(0.784));
+    assert_eq!(
+        hot.details.as_ref().unwrap()["epss_percentile"],
+        json!(0.9912)
+    );
+
+    // Low EPSS (1.5% < 50%) stays Medium, no [EPSS] tag, still records epss in details
+    let cold = res
+        .findings
+        .iter()
+        .find(|f| f.rule_id == "cve/GHSA-epss-low")
+        .expect("cold finding");
+    assert_eq!(cold.severity, Severity::Medium);
+    assert!(cold.urgency.is_empty());
+    assert_eq!(cold.details.as_ref().unwrap()["epss"], json!(0.015));
+
+    // Graceful degradation when EPSS endpoint returns 503
+    let bad_cfg = CveConfig {
+        first_epss_url: Some(format!("{base_url}/missing-epss")),
+        ..cfg
+    };
+    let degraded = run_cve_scan(&components, &bad_cfg).await;
+    assert_eq!(degraded.findings.len(), 2);
+    assert_eq!(degraded.network_errors, 1);
+    assert!(
+        degraded
+            .warnings
+            .iter()
+            .any(|w| w.contains("FIRST EPSS endpoint") && w.contains("HTTP 404"))
     );
 }

@@ -17,6 +17,10 @@ inputs:
     description: "Flag CVEs published within this many days as RECENT; defaults to .aegis.toml or 30"
     required: false
     default: ""
+  epss-threshold:
+    description: "Flag CVEs with FIRST EPSS probability >= threshold (0.0..=1.0) as EPSS; defaults to .aegis.toml or 0.50"
+    required: false
+    default: ""
   timeout:
     description: "Per-request network timeout in seconds; defaults to .aegis.toml or 10"
     required: false
@@ -186,6 +190,7 @@ runs:
         SCAN_PATH: ${{ inputs.path }}
         FAIL_ON: ${{ inputs.fail-on }}
         RECENT_DAYS: ${{ inputs.recent-days }}
+        EPSS_THRESHOLD: ${{ inputs.epss-threshold }}
         TIMEOUT: ${{ inputs.timeout }}
         OFFLINE: ${{ inputs.offline }}
         STRICT_NETWORK: ${{ inputs.strict-network }}
@@ -285,6 +290,9 @@ runs:
         fi
         if [[ -n "${RECENT_DAYS}" ]]; then
           args+=(--recent-days "${RECENT_DAYS}")
+        fi
+        if [[ -n "${EPSS_THRESHOLD}" ]]; then
+          args+=(--epss-threshold "${EPSS_THRESHOLD}")
         fi
         if [[ -n "${TIMEOUT}" ]]; then
           args+=(--timeout "${TIMEOUT}")

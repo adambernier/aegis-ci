@@ -96,6 +96,7 @@ impl Default for Policy {
 pub struct ScanPolicy {
     pub fail_on: Option<Severity>,
     pub recent_days: Option<u64>,
+    pub epss_threshold: Option<f64>,
     pub timeout: Option<u64>,
     pub offline: Option<bool>,
     pub strict_network: Option<bool>,
@@ -242,6 +243,17 @@ impl Policy {
             return Err(PolicyError::UnsupportedVersion {
                 path: path.to_path_buf(),
                 version: self.version,
+            });
+        }
+
+        if let Some(th) = self.scan.epss_threshold
+            && (!th.is_finite() || !(0.0..=1.0).contains(&th))
+        {
+            return Err(PolicyError::Invalid {
+                path: path.to_path_buf(),
+                message: format!(
+                    "scan.epss_threshold '{th}' must be between 0.0 and 1.0 inclusive"
+                ),
             });
         }
 
@@ -632,6 +644,15 @@ expires = "2026-1-5"
 "#;
         assert!(matches!(
             Policy::from_str(bad_date, Path::new(".aegis.toml")),
+            Err(PolicyError::Invalid { .. })
+        ));
+
+        let bad_epss = r#"
+[scan]
+epss_threshold = 1.5
+"#;
+        assert!(matches!(
+            Policy::from_str(bad_epss, Path::new(".aegis.toml")),
             Err(PolicyError::Invalid { .. })
         ));
     }

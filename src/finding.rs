@@ -84,6 +84,7 @@ impl CheckKind {
 pub enum Urgency {
     Malware,
     Kev,
+    Epss,
     Recent,
 }
 
@@ -92,6 +93,7 @@ impl Urgency {
         match self {
             Self::Malware => "MALWARE",
             Self::Kev => "KEV",
+            Self::Epss => "EPSS",
             Self::Recent => "RECENT",
         }
     }
@@ -175,6 +177,10 @@ fn cmp_findings(a: &Finding, b: &Finding) -> std::cmp::Ordering {
         .then_with(|| {
             b.has_urgency(Urgency::Kev)
                 .cmp(&a.has_urgency(Urgency::Kev))
+        })
+        .then_with(|| {
+            b.has_urgency(Urgency::Epss)
+                .cmp(&a.has_urgency(Urgency::Epss))
         })
         .then_with(|| {
             b.has_urgency(Urgency::Recent)
@@ -485,6 +491,13 @@ mod tests {
             Some(20),
         ));
         report.findings.push(sample_finding(
+            "cve/osv-epss",
+            Severity::Critical,
+            vec![Urgency::Epss],
+            "Cargo.lock",
+            Some(25),
+        ));
+        report.findings.push(sample_finding(
             "cve/osv",
             Severity::Critical,
             vec![Urgency::Kev, Urgency::Recent],
@@ -518,6 +531,7 @@ mod tests {
             vec![
                 ("cve/MAL-2026-0001", Severity::Critical, "requirements.txt"),
                 ("cve/osv", Severity::Critical, "package-lock.json"),
+                ("cve/osv-epss", Severity::Critical, "Cargo.lock"),
                 ("cve/osv", Severity::Critical, "Cargo.lock"),
                 ("unicode/bidi", Severity::High, "a.rs"),
                 ("unicode/zw", Severity::Medium, "b.rs"),

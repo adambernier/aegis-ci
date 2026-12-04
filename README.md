@@ -33,7 +33,7 @@ AI lowers the cost of attacking open-source repositories in two distinct ways:
 | **PR & Issue Metadata Guard (`event`)** | Offline | Prompt-injection overrides, hidden HTML/Markdown review-hijack comments, credential/base64 exfiltration, and hidden Unicode payloads across GitHub PR titles/bodies/branch names, issues, reviews, comments, discussions, or `--stdin`. |
 | **GitHub Actions Workflow Security** | Offline | Script injection (`${{ github.event.* }}` / `${{ github.head_ref }}` in `run:` or `actions/github-script`, `Critical`), `pull_request_target` PR-head checkouts ("Pwn Request", `Critical`), `permissions: write-all` or high-risk write scopes on untrusted triggers (`High`), and unpinned action refs (`Medium`/`High`). |
 | **Build-Hook & Repo-Open RCE Guard** | Offline (diff-aware) | Risky install/build hooks in `package.json` (`preinstall`/`install`/`postinstall`/`prepare`), Rust `build.rs`, and Python `setup.py`, plus `.vscode/tasks.json` (`"runOn": "folderOpen"`) and `.devcontainer/devcontainer.json` lifecycle payloads (`High`/`Critical`). |
-| **Recent & Exploited CVE / Malware Audit** | Online (skippable via `--offline`) | Known vulnerabilities and active supply-chain malware across Rust, JS/TS, Python, Go, and GitHub Actions workflows via OSV (`querybatch` + `/v1/vulns/{id}` hydration), elevating OpenSSF Malicious Packages (`MAL-*` -> **`MALWARE`**, `Critical`), **CISA KEV** (`KEV`, `Critical`), and **`RECENT`** 1-day urgency tags (`High+`) plus earliest fixed versions. |
+| **Recent & Exploited CVE / Malware Audit** | Online (skippable via `--offline`) | Known vulnerabilities and active supply-chain malware across Rust, JS/TS, Python, Go, and GitHub Actions workflows via OSV (`querybatch` + `/v1/vulns/{id}` hydration), elevating OpenSSF Malicious Packages (`MAL-*` -> **`MALWARE`**, `Critical`), **CISA KEV** (`KEV`, `Critical`), **FIRST EPSS** (`EPSS`, `High+` at `>= 50%` probability), and **`RECENT`** 1-day urgency tags (`High+`) plus earliest fixed versions. |
 
 ### Supported Ecosystems & Configs
 - **Rust:** `Cargo.lock`
@@ -61,6 +61,7 @@ aegis-ci scan [PATH] \
   --output aegis-ci.sarif \
   --fail-on high \
   --recent-days 30 \
+  --epss-threshold 0.50 \
   --timeout 10 \
   --offline \
   --strict-network \
@@ -90,6 +91,7 @@ version = 1
 [scan]
 fail_on = "high"
 recent_days = 30
+epss_threshold = 0.50
 exclude = ["tests/fixtures/adversarial"]
 
 [rules]

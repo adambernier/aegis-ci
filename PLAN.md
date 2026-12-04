@@ -151,8 +151,8 @@ Ordered to remove day-1 adoption friction on existing repositories first, then e
    - Extends `.github/workflows/*.{yml,yaml}` static analysis (`CheckKind::Workflow`) to catch untrusted `${{ github.event.* }}` / `${{ github.head_ref }}` interpolation inside `run:` and `actions/github-script` (`Critical`), dangerous `pull_request_target` checkouts of untrusted PR heads (`Critical`), and `permissions: write-all` or high-risk write scopes on `pull_request_target` / `issue_comment` workflows (`High`).
 6. **[x] Diff-Aware Build-Hook & Repo-Open RCE Checks** *(Implemented — Offline Supply-Chain Defense)*
    - Flags risky lifecycle/build hooks in `package.json` (`preinstall`/`install`/`postinstall`/`prepare`), Rust `build.rs`, Python `setup.py`, `.vscode/tasks.json` (`"runOn": "folderOpen"` with JSONC support), and `.devcontainer/devcontainer.json` (`initializeCommand`/`postCreateCommand`/etc.) across both `scan` and diff-only PR checks (`diff`). *(Optional online package-age AI slopsquatting checks remain tracked as a follow-up.)*
-7. **FIRST EPSS Enrichment** *(Tier 2 — Threat-Prioritization Depth)*
-   - Batch-queries `api.first.org/data/v1/epss` for matched CVE IDs to surface exploitation-probability urgency (`EPSS`, e.g. `>= 50%`), bridging the gap between `RECENT` (disclosure age) and `KEV` (confirmed in-the-wild exploitation).
+7. **[x] FIRST EPSS Enrichment** *(Implemented — Threat-Prioritization Depth)*
+   - Batch-queries `api.first.org/data/v1/epss` only when OSV matches `CVE-*` IDs (0 overhead on clean repos), surfaces `[EPSS]` urgency (`MALWARE > KEV > EPSS > RECENT`), elevates high-EPSS CVEs (`>= --epss-threshold` / `.aegis.toml` `scan.epss_threshold`, default `0.50`) to at least `High`, records `epss` + `epss_percentile` in JSON/SARIF `details`, and degrades gracefully on network errors.
 
 ### Phase 3+ / Deferred
 - **Offline OSV Cache (`aegis-ci db update`):** Local cached advisory bundles for air-gapped CI environments (deferred separately from EPSS until needed).

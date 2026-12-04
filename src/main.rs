@@ -6,8 +6,8 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use aegis_ci::checks::cve::{
-    CveConfig, DEFAULT_CISA_KEV_URL, DEFAULT_OSV_BASE_URL, KevCatalog, audit_components,
-    build_http_client, fetch_cisa_kev,
+    CveConfig, DEFAULT_CISA_KEV_URL, DEFAULT_EPSS_THRESHOLD, DEFAULT_FIRST_EPSS_URL,
+    DEFAULT_OSV_BASE_URL, KevCatalog, audit_components, build_http_client, fetch_cisa_kev,
 };
 use aegis_ci::checks::event::{load_event_json, scan_github_event, scan_text};
 use aegis_ci::checks::run_offline_checks;
@@ -67,6 +67,10 @@ struct ScanArgs {
     /// Mark CVEs published within this many days as RECENT (default: 30, or .aegis.toml)
     #[arg(long)]
     recent_days: Option<u64>,
+
+    /// Mark CVEs with FIRST EPSS probability >= threshold (0.0..=1.0) as EPSS (default: 0.50, or .aegis.toml)
+    #[arg(long)]
+    epss_threshold: Option<f64>,
 
     /// Per-request network timeout in seconds (default: 10, or .aegis.toml)
     #[arg(long)]
@@ -130,6 +134,10 @@ struct DiffArgs {
     /// Mark CVEs published within this many days as RECENT (default: 30, or .aegis.toml)
     #[arg(long)]
     recent_days: Option<u64>,
+
+    /// Mark CVEs with FIRST EPSS probability >= threshold (0.0..=1.0) as EPSS (default: 0.50, or .aegis.toml)
+    #[arg(long)]
+    epss_threshold: Option<f64>,
 
     /// Per-request network timeout in seconds (default: 10, or .aegis.toml)
     #[arg(long)]
@@ -246,6 +254,14 @@ async fn run_scan(args: ScanArgs) -> ExitCode {
         .recent_days
         .or(policy.scan.recent_days)
         .unwrap_or(DEFAULT_RECENT_DAYS);
+    let epss_threshold =
+        match resolve_epss_threshold(args.epss_threshold, policy.scan.epss_threshold) {
+            Ok(v) => v,
+            Err(msg) => {
+                eprintln!("aegis-ci error: {msg}");
+                return ExitCode::from(EXIT_ERROR);
+            }
+        };
     let timeout_secs = args
         .timeout
         .or(policy.scan.timeout)
@@ -281,6 +297,8 @@ async fn run_scan(args: ScanArgs) -> ExitCode {
                 .unwrap_or_else(|_| DEFAULT_OSV_BASE_URL.to_string()),
             cisa_kev_url: env::var("AEGIS_KEV_URL")
                 .unwrap_or_else(|_| DEFAULT_CISA_KEV_URL.to_string()),
+            first_epss_url: resolve_epss_url(),
+            epss_threshold,
             recent_days,
             timeout: Duration::from_secs(timeout_secs),
             ..CveConfig::default()
@@ -418,6 +436,14 @@ async fn run_diff(args: DiffArgs) -> ExitCode {
         .recent_days
         .or(policy.scan.recent_days)
         .unwrap_or(DEFAULT_RECENT_DAYS);
+    let epss_threshold =
+        match resolve_epss_threshold(args.epss_threshold, policy.scan.epss_threshold) {
+            Ok(v) => v,
+            Err(msg) => {
+                eprintln!("aegis-ci error: {msg}");
+                return ExitCode::from(EXIT_ERROR);
+            }
+        };
     let timeout_secs = args
         .timeout
         .or(policy.scan.timeout)
@@ -455,6 +481,8 @@ async fn run_diff(args: DiffArgs) -> ExitCode {
                 .unwrap_or_else(|_| DEFAULT_OSV_BASE_URL.to_string()),
             cisa_kev_url: env::var("AEGIS_KEV_URL")
                 .unwrap_or_else(|_| DEFAULT_CISA_KEV_URL.to_string()),
+            first_epss_url: resolve_epss_url(),
+            epss_threshold,
             recent_days,
             timeout: Duration::from_secs(timeout_secs),
             ..CveConfig::default()
@@ -666,4 +694,28 @@ fn apply_policy_to_report(policy: &Policy, report: &mut ScanReport, apply_suppre
     report.findings = outcome.active;
     report.suppressed = outcome.suppressed;
     report.warnings.extend(outcome.warnings);
+}
+
+fn resolve_epss_threshold(cli: Option<f64>, policy: Option<f64>) -> Result<f64, String> {
+    let val = cli.or(policy).unwrap_or(DEFAULT_EPSS_THRESHOLD);
+    if !val.is_finite() || !(0.0..=1.0).contains(&val) {
+        return Err(format!(
+            "--epss-threshold '{val}' must be between 0.0 and 1.0 inclusive"
+        ));
+    }
+    Ok(val)
+}
+
+fn resolve_epss_url() -> Option<String> {
+    match env::var("AEGIS_EPSS_URL") {
+        Ok(raw) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("off") {
+                None
+            } else {
+                Some(trimmed.to_string())
+            }
+        }
+        Err(_) => Some(DEFAULT_FIRST_EPSS_URL.to_string()),
+    }
 }
