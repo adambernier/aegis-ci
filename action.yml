@@ -78,7 +78,7 @@ inputs:
     required: false
     default: "auto"
   version:
-    description: "Release tag to download (e.g., v0.2.0, latest), 'auto' to match the action's semver tag, or 'source' to build via cargo"
+    description: "Release tag to download (e.g., v0.3.0, latest), 'auto' to match the action's semver tag, or 'source' to build via cargo"
     required: false
     default: "auto"
 
