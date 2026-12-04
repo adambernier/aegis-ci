@@ -160,3 +160,52 @@ fn cli_reports_unpinned_workflow_actions_with_expected_severity_and_exit_codes()
     );
     assert_eq!(parsed_fail["findings"][0]["severity"], "high");
 }
+
+#[test]
+fn cli_detects_workflow_script_injection_pwn_request_and_dangerous_permissions() {
+    let dir = TempDir::new().expect("tempdir");
+    fs::create_dir_all(dir.path().join(".github/workflows")).unwrap();
+    fs::write(
+        dir.path().join(".github/workflows/vuln.yml"),
+        r#"name: Vulnerable PR Target
+on:
+  pull_request_target:
+    types: [opened]
+permissions:
+  contents: write
+jobs:
+  greet:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+      - run: |
+          echo "PR: ${{ github.event.pull_request.title }}"
+"#,
+    )
+    .unwrap();
+
+    let out = bin()
+        .args(["scan", "--offline", "--format", "json"])
+        .arg(dir.path())
+        .output()
+        .expect("run");
+    assert_eq!(out.status.code(), Some(1));
+
+    let parsed: Value = serde_json::from_slice(&out.stdout).expect("valid json");
+    let rules: Vec<(&str, &str)> = parsed["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| {
+            (
+                f["rule_id"].as_str().unwrap(),
+                f["severity"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert!(rules.contains(&("actions/script-injection", "critical")));
+    assert!(rules.contains(&("actions/pull-request-target-checkout", "critical")));
+    assert!(rules.contains(&("actions/dangerous-permissions", "high")));
+}

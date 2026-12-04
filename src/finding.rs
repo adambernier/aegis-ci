@@ -62,6 +62,7 @@ pub enum CheckKind {
     AiConfig,
     Cve,
     Event,
+    Workflow,
 }
 
 impl CheckKind {
@@ -71,6 +72,7 @@ impl CheckKind {
             Self::AiConfig => "ai_config",
             Self::Cve => "cve",
             Self::Event => "event",
+            Self::Workflow => "workflow",
         }
     }
 }
