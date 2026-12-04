@@ -23,7 +23,7 @@ AI lowers the cost of attacking open-source repositories in two distinct ways:
 
 ---
 
-## v1 Capabilities
+## Capabilities
 
 | Check | Mode | What It Catches |
 | --- | --- | --- |
@@ -112,7 +112,15 @@ Suppressed findings are excluded from exit-code gating, remain auditable in JSON
 
 ## GitHub Actions Usage
 
-`action.yml` is a fast **composite action** that downloads a prebuilt static release binary (falling back to `cargo build --release` when `version: source` or pre-release) and uploads SARIF before enforcing the exit code so findings always appear in the GitHub Security tab. When `fail-on`, `recent-days`, or `timeout` inputs are omitted, `action.yml` defers to `.aegis.toml` (falling back to built-in defaults). By default (`scan-mode: auto`, `scan-event: auto`, `scan-repo: auto`), `action.yml` runs **diff-only mode** with `--policy-from-base` on `pull_request` (zero legacy backlog noise), full-repo `scan` on `push`/`schedule`, scans PR/issue/review/comment metadata from `$GITHUB_EVENT_PATH`, and skips repo checkout scanning on `issues`/`issue_comment`/`discussion` events.
+`action.yml` is a fast **composite action** that downloads the matching prebuilt static release binary (verifying its SHA-256 checksum, and falling back to `cargo build --release` when `version: source` or pre-release) and uploads SARIF before enforcing the exit code so findings always appear in the GitHub Security tab.
+
+By default (`scan-mode: auto`, `scan-event: auto`, `scan-repo: auto`):
+- On **`pull_request`**: runs **diff-only mode** (`aegis-ci diff --policy-from-base`) with zero legacy backlog noise **and** scans the PR title, body, and branch name for prompt injections / hidden Unicode.
+- On **`push` / `schedule`**: runs a full-repo `aegis-ci scan` to catch brand-new 1-day CVEs and CISA KEVs.
+- On **`issues` / `issue_comment` / `discussion`**: scans untrusted metadata automatically without needing `actions/checkout`.
+- When `fail-on`, `recent-days`, or `timeout` inputs are omitted, `action.yml` defers to `.aegis.toml` (falling back to built-in defaults).
+
+### Pull Request Gate + Daily 1-Day CVE Watchdog
 
 ```yaml
 name: aegis-ci
@@ -133,14 +141,39 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
-      - uses: adambernier/aegis-ci@main
         with:
-          fail-on: high
-          upload-sarif: true
+          fetch-depth: 0 # Recommended so PR diff mode has full merge-base history
+      - uses: adambernier/aegis-ci@v0.2.0
+        with:
+          # Skip SARIF upload on public fork PRs where security-events: write is unavailable
+          upload-sarif: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+```
+
+### Issue & Comment Prompt-Injection Guard (No Checkout Required)
+
+```yaml
+name: aegis-ci-events
+
+on:
+  issues:
+    types: [opened, edited]
+  issue_comment:
+    types: [created, edited]
+
+permissions:
+  contents: read
+
+jobs:
+  guard-metadata:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: adambernier/aegis-ci@v0.2.0
+        with:
+          upload-sarif: false
 ```
 
 ---
 
 ## Roadmap
 
-See [PLAN.md](./PLAN.md) for the Phase 2+ roadmap (git diff-only mode, PR/issue metadata scanning, EPSS enrichment & offline OSV cache, `.aegis.toml` policy configuration, and build-hook supply-chain checks).
+See [PLAN.md](./PLAN.md) for the upcoming Tier 2+ roadmap (FIRST EPSS exploitation-probability enrichment, diff-aware `build.rs`/`postinstall`/`setup.py` supply-chain checks, and offline OSV advisory bundles).

@@ -78,9 +78,9 @@ inputs:
     required: false
     default: "auto"
   version:
-    description: "Release tag to download (e.g., v0.1.0, latest) or 'source' to build via cargo"
+    description: "Release tag to download (e.g., v0.2.0, latest), 'auto' to match the action's semver tag, or 'source' to build via cargo"
     required: false
-    default: "latest"
+    default: "auto"
 
 outputs:
   exit-code:
@@ -101,13 +101,23 @@ runs:
       shell: bash
       env:
         AEGIS_VERSION: ${{ inputs.version }}
+        ACTION_REF: ${{ github.action_ref }}
         ACTION_PATH: ${{ github.action_path }}
         RUNNER_OS_NAME: ${{ runner.os }}
         RUNNER_ARCH_NAME: ${{ runner.arch }}
       run: |
         set -euo pipefail
 
-        if command -v aegis-ci >/dev/null 2>&1 && [[ "${AEGIS_VERSION}" == "latest" ]]; then
+        effective_version="${AEGIS_VERSION}"
+        if [[ -z "${effective_version}" || "${effective_version}" == "auto" ]]; then
+          if [[ "${ACTION_REF}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+ ]]; then
+            effective_version="${ACTION_REF}"
+          else
+            effective_version="latest"
+          fi
+        fi
+
+        if command -v aegis-ci >/dev/null 2>&1 && [[ "${effective_version}" == "latest" ]]; then
           echo "bin=$(command -v aegis-ci)" >> "${GITHUB_OUTPUT}"
           exit 0
         fi
@@ -124,20 +134,33 @@ runs:
         mkdir -p "${install_dir}"
 
         downloaded=false
-        if [[ "${AEGIS_VERSION}" != "source" && -n "${target}" ]]; then
+        if [[ "${effective_version}" != "source" && -n "${target}" ]]; then
           asset="aegis-ci-${target}.tar.gz"
-          if [[ "${AEGIS_VERSION}" == "latest" ]]; then
-            url="https://github.com/adambernier/aegis-ci/releases/latest/download/${asset}"
+          if [[ "${effective_version}" == "latest" ]]; then
+            base_url="https://github.com/adambernier/aegis-ci/releases/latest/download"
           else
-            url="https://github.com/adambernier/aegis-ci/releases/download/${AEGIS_VERSION}/${asset}"
+            base_url="https://github.com/adambernier/aegis-ci/releases/download/${effective_version}"
           fi
+          url="${base_url}/${asset}"
+          sha_url="${url}.sha256"
 
-          if curl -fsSL "${url}" -o "${install_dir}/${asset}" 2>/dev/null; then
+          if curl -fsSL "${url}" -o "${install_dir}/${asset}" 2>/dev/null \
+            && curl -fsSL "${sha_url}" -o "${install_dir}/${asset}.sha256" 2>/dev/null; then
+            expected_sha="$(awk '{print $1}' "${install_dir}/${asset}.sha256" | tr '[:upper:]' '[:lower:]')"
+            if command -v sha256sum >/dev/null 2>&1; then
+              actual_sha="$(sha256sum "${install_dir}/${asset}" | awk '{print $1}' | tr '[:upper:]' '[:lower:]')"
+            else
+              actual_sha="$(shasum -a 256 "${install_dir}/${asset}" | awk '{print $1}' | tr '[:upper:]' '[:lower:]')"
+            fi
+            if [[ -z "${expected_sha}" || "${expected_sha}" != "${actual_sha}" ]]; then
+              echo "::error::SHA-256 checksum mismatch for ${asset} (expected '${expected_sha}', got '${actual_sha}')."
+              exit 2
+            fi
             tar -xzf "${install_dir}/${asset}" -C "${install_dir}"
             chmod +x "${install_dir}/aegis-ci"
             downloaded=true
           else
-            echo "::notice::Prebuilt binary not available at ${url}; falling back to cargo build."
+            echo "::notice::Prebuilt binary or checksum not available at ${url}; falling back to cargo build."
           fi
         fi
 
@@ -392,7 +415,7 @@ runs:
 
     - name: Upload SARIF to GitHub Security tab
       if: inputs.upload-sarif == 'true' && hashFiles(inputs.sarif-file) != ''
-      uses: github/codeql-action/upload-sarif@v4
+      uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4
       with:
         sarif_file: ${{ inputs.sarif-file }}
 
