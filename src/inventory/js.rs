@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use serde_json::Value as JsonValue;
-use serde_yaml_ng::Value as YamlValue;
+use yaml_rust2::{Yaml, YamlLoader};
 
 use crate::inventory::{Component, Ecosystem};
 
@@ -87,12 +87,21 @@ fn extract_node_modules_name(pkg_path: &str) -> Option<String> {
 
 /// Parse `pnpm-lock.yaml` (supports pnpm v6 and v9 `packages` / `snapshots` keys).
 pub fn parse_pnpm_lock(rel_path: &str, content: &str) -> Result<Vec<Component>, String> {
-    let parsed: YamlValue = serde_yaml_ng::from_str(content).map_err(|e| e.to_string())?;
+    let docs = YamlLoader::load_from_str(content).map_err(|e| e.to_string())?;
+    let Some(parsed) = docs.into_iter().next() else {
+        return Ok(Vec::new());
+    };
+    let Some(root) = parsed.as_hash() else {
+        return Ok(Vec::new());
+    };
     let mut components = Vec::new();
     let line_map = index_yaml_lines(content);
 
     for section in ["packages", "snapshots"] {
-        let Some(map) = parsed.get(section).and_then(YamlValue::as_mapping) else {
+        let Some(map) = root
+            .get(&Yaml::String(section.to_string()))
+            .and_then(Yaml::as_hash)
+        else {
             continue;
         };
         for (key_val, _entry) in map {
@@ -207,8 +216,11 @@ fn parse_yarn_v1(rel_path: &str, content: &str) -> Vec<Component> {
 }
 
 fn parse_yarn_berry(rel_path: &str, content: &str) -> Result<Vec<Component>, String> {
-    let parsed: YamlValue = serde_yaml_ng::from_str(content).map_err(|e| e.to_string())?;
-    let Some(map) = parsed.as_mapping() else {
+    let docs = YamlLoader::load_from_str(content).map_err(|e| e.to_string())?;
+    let Some(parsed) = docs.into_iter().next() else {
+        return Ok(Vec::new());
+    };
+    let Some(map) = parsed.as_hash() else {
         return Ok(Vec::new());
     };
     let line_map = index_yaml_lines(content);
@@ -221,7 +233,11 @@ fn parse_yarn_berry(rel_path: &str, content: &str) -> Result<Vec<Component>, Str
         if raw_key == "__metadata" {
             continue;
         }
-        let Some(version) = entry.get("version").and_then(YamlValue::as_str) else {
+        let Some(version) = entry
+            .as_hash()
+            .and_then(|h| h.get(&Yaml::String("version".to_string())))
+            .and_then(Yaml::as_str)
+        else {
             continue;
         };
         if version.starts_with("0.0.0-use.local") {

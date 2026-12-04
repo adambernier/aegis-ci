@@ -3,7 +3,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
-use chrono::{DateTime, Utc};
+use jiff::{SignedDuration, Timestamp};
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -386,7 +386,7 @@ pub async fn audit_components(
 
     // 4. Deduplicate mirror advisories (e.g. GHSA + RUSTSEC/PYSEC sharing a CVE alias)
     //    and build normalized findings enriched with KEV, RECENT urgency, and upgrade versions.
-    let now = Utc::now();
+    let now = Timestamp::now();
     for ((_, comps), vuln_ids) in grouped.iter().zip(matches_per_group) {
         if vuln_ids.is_empty() {
             continue;
@@ -531,7 +531,7 @@ fn build_merged_cve_finding(
     cluster_ids: &[String],
     hydrated: &HashMap<String, OsvVulnDetail>,
     kev: &KevCatalog,
-    now: DateTime<Utc>,
+    now: Timestamp,
     recent_days: u64,
 ) -> Finding {
     // Pick the best primary advisory ID: MAL-* malware advisories first, then highest base
@@ -568,7 +568,7 @@ fn build_merged_cve_finding(
     let mut cve_ids: BTreeSet<String> = BTreeSet::new();
     let mut all_fixed: BTreeSet<String> = BTreeSet::new();
     let mut max_base_severity: Option<Severity> = None;
-    let mut earliest_published: Option<DateTime<Utc>> = None;
+    let mut earliest_published: Option<Timestamp> = None;
     let mut all_informational = true;
     let mut informational_kind: Option<&'static str> = None;
     let mut is_malware = false;
@@ -605,8 +605,7 @@ fn build_merged_cve_finding(
             if let Some(pub_dt) = detail
                 .published
                 .as_deref()
-                .and_then(|raw| DateTime::parse_from_rfc3339(raw).ok())
-                .map(|dt| dt.with_timezone(&Utc))
+                .and_then(|raw| raw.parse::<Timestamp>().ok())
             {
                 earliest_published = Some(match earliest_published {
                     Some(cur) => cur.min(pub_dt),
@@ -629,10 +628,12 @@ fn build_merged_cve_finding(
     let aliases_vec: Vec<String> = all_aliases.into_iter().collect();
     let kev_entry = cve_vec.iter().find_map(|cve| kev.get(cve));
 
+    let recent_window =
+        SignedDuration::from_secs(recent_days.saturating_mul(86_400).min(i64::MAX as u64) as i64);
     let is_recent = !all_informational
         && earliest_published.is_some_and(|pub_dt| {
-            let age = now.signed_duration_since(pub_dt);
-            age.num_seconds() >= 0 && age <= chrono::Duration::days(recent_days as i64)
+            let age = now.duration_since(pub_dt);
+            age >= SignedDuration::ZERO && age <= recent_window
         });
 
     let mut urgency = Vec::new();
@@ -767,7 +768,7 @@ fn build_merged_cve_finding(
             "ecosystem": comp.ecosystem.osv_name(),
             "package": comp.name,
             "version": comp.version,
-            "published": earliest_published.map(|dt| dt.to_rfc3339()),
+            "published": earliest_published.map(|dt| dt.to_string()),
             "fixed_versions": fixed_versions,
             "recommended_fixed": recommended_fixed,
             "informational": all_informational,

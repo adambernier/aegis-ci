@@ -6,7 +6,7 @@ use std::time::Duration;
 use aegis_ci::checks::cve::{CveConfig, run_cve_scan};
 use aegis_ci::finding::{Severity, Urgency};
 use aegis_ci::inventory::{Component, Ecosystem};
-use chrono::{Duration as ChronoDuration, Utc};
+use jiff::{SignedDuration, Timestamp};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -60,8 +60,8 @@ async fn spawn_mock_server(handler: RouteHandler) -> String {
 
 #[tokio::test]
 async fn osv_hydration_and_cisa_kev_and_recent_enrichment() {
-    let recent_published = (Utc::now() - ChronoDuration::days(5)).to_rfc3339();
-    let old_published = (Utc::now() - ChronoDuration::days(400)).to_rfc3339();
+    let recent_published = (Timestamp::now() - SignedDuration::from_hours(5 * 24)).to_string();
+    let old_published = (Timestamp::now() - SignedDuration::from_hours(400 * 24)).to_string();
 
     let base_url = spawn_mock_server(Arc::new(move |method, path| match (method, path) {
         ("GET", "/kev.json") => (
@@ -255,8 +255,8 @@ async fn graceful_degradation_and_strict_network_cli_behavior() {
 
 #[tokio::test]
 async fn deduplicates_mirror_advisories_avoids_downgrades_and_rates_unmaintained_low() {
-    let recent_published = (Utc::now() - ChronoDuration::days(3)).to_rfc3339();
-    let old_published = (Utc::now() - ChronoDuration::days(120)).to_rfc3339();
+    let recent_published = (Timestamp::now() - SignedDuration::from_hours(3 * 24)).to_string();
+    let old_published = (Timestamp::now() - SignedDuration::from_hours(120 * 24)).to_string();
 
     let base_url = spawn_mock_server(Arc::new(move |method, path| match (method, path) {
         ("GET", "/kev.json") => (200, json!({ "vulnerabilities": [] }).to_string()),

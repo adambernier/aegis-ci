@@ -2,7 +2,9 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use chrono::{NaiveDate, Utc};
+use jiff::Timestamp;
+use jiff::civil::Date;
+use jiff::tz::TimeZone;
 use serde::Deserialize;
 use serde_json::Value;
 use thiserror::Error;
@@ -135,7 +137,7 @@ pub struct SuppressionRule {
 }
 
 impl SuppressionRule {
-    pub fn parsed_expires(&self) -> Option<NaiveDate> {
+    pub fn parsed_expires(&self) -> Option<Date> {
         self.expires
             .as_deref()
             .and_then(|raw| parse_strict_iso_date(raw.trim()))
@@ -294,14 +296,15 @@ impl Policy {
 
     /// Apply rule overrides and active suppressions using the current UTC date.
     pub fn apply(&self, findings: Vec<Finding>, apply_suppressions: bool) -> PolicyOutcome {
-        self.apply_with_date(findings, Utc::now().date_naive(), apply_suppressions)
+        let today = Timestamp::now().to_zoned(TimeZone::UTC).date();
+        self.apply_with_date(findings, today, apply_suppressions)
     }
 
     /// Apply rule overrides and active suppressions relative to `today` (UTC date).
     pub fn apply_with_date(
         &self,
         findings: Vec<Finding>,
-        today: NaiveDate,
+        today: Date,
         apply_suppressions: bool,
     ) -> PolicyOutcome {
         let mut outcome = PolicyOutcome::default();
@@ -320,9 +323,8 @@ impl Policy {
                 match rule.parsed_expires() {
                     Some(exp) if exp < today => {
                         outcome.warnings.push(format!(
-                            "suppression ({}) expired on {}; entry ignored",
+                            "suppression ({}) expired on {exp}; entry ignored",
                             rule.summary(),
-                            exp.format("%Y-%m-%d")
                         ));
                     }
                     None => {
@@ -420,12 +422,12 @@ pub fn load_policy(
     }
 }
 
-fn parse_strict_iso_date(raw: &str) -> Option<NaiveDate> {
+fn parse_strict_iso_date(raw: &str) -> Option<Date> {
     if raw.len() != 10 {
         return None;
     }
-    let parsed = NaiveDate::parse_from_str(raw, "%Y-%m-%d").ok()?;
-    (parsed.format("%Y-%m-%d").to_string() == raw).then_some(parsed)
+    let parsed: Date = raw.parse().ok()?;
+    (parsed.to_string() == raw).then_some(parsed)
 }
 
 fn is_known_rule_id(rule_id: &str) -> bool {
@@ -505,8 +507,8 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    fn date(y: i32, m: u32, d: u32) -> NaiveDate {
-        NaiveDate::from_ymd_opt(y, m, d).unwrap()
+    fn date(y: i16, m: i8, d: i8) -> Date {
+        Date::new(y, m, d).unwrap()
     }
 
     fn cve_finding(

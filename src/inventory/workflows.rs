@@ -3,7 +3,8 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 use serde_json::json;
-use serde_yaml_ng::{Mapping, Value as YamlValue};
+use yaml_rust2::yaml::Hash as YamlHash;
+use yaml_rust2::{Yaml, YamlLoader};
 
 use crate::finding::{CheckKind, Finding, Severity};
 use crate::inventory::{Component, Ecosystem};
@@ -142,8 +143,9 @@ pub fn parse_workflow(rel_path: &str, content: &str) -> (Vec<Component>, Vec<Fin
         }
     }
 
-    if let Ok(doc) = serde_yaml_ng::from_str::<YamlValue>(content)
-        && let Some(root) = doc.as_mapping()
+    if let Ok(docs) = YamlLoader::load_from_str(content)
+        && let Some(doc) = docs.into_iter().next()
+        && let Some(root) = doc.as_hash()
     {
         scan_workflow_yaml(rel_path, content, root, &mut findings);
     }
@@ -151,7 +153,7 @@ pub fn parse_workflow(rel_path: &str, content: &str) -> (Vec<Component>, Vec<Fin
     (components, findings)
 }
 
-fn scan_workflow_yaml(rel_path: &str, content: &str, root: &Mapping, findings: &mut Vec<Finding>) {
+fn scan_workflow_yaml(rel_path: &str, content: &str, root: &YamlHash, findings: &mut Vec<Finding>) {
     let triggers = extract_triggers(root);
     let has_pr_target = triggers.contains("pull_request_target");
     let untrusted_trigger = if has_pr_target {
@@ -173,7 +175,7 @@ fn scan_workflow_yaml(rel_path: &str, content: &str, root: &Mapping, findings: &
         );
     }
 
-    let Some(jobs) = map_get_str(root, "jobs").and_then(YamlValue::as_mapping) else {
+    let Some(jobs) = map_get_str(root, "jobs").and_then(Yaml::as_hash) else {
         return;
     };
 
@@ -181,7 +183,7 @@ fn scan_workflow_yaml(rel_path: &str, content: &str, root: &Mapping, findings: &
 
     for (job_key, job_val) in jobs {
         let job_name = job_key.as_str().unwrap_or("unknown");
-        let Some(job_map) = job_val.as_mapping() else {
+        let Some(job_map) = job_val.as_hash() else {
             continue;
         };
 
@@ -196,17 +198,17 @@ fn scan_workflow_yaml(rel_path: &str, content: &str, root: &Mapping, findings: &
             );
         }
 
-        let Some(steps) = map_get_str(job_map, "steps").and_then(YamlValue::as_sequence) else {
+        let Some(steps) = map_get_str(job_map, "steps").and_then(Yaml::as_vec) else {
             continue;
         };
 
         for step in steps {
-            let Some(step_map) = step.as_mapping() else {
+            let Some(step_map) = step.as_hash() else {
                 continue;
             };
 
             // 1. Script injection in `run:` blocks
-            if let Some(run_script) = map_get_str(step_map, "run").and_then(YamlValue::as_str) {
+            if let Some(run_script) = map_get_str(step_map, "run").and_then(Yaml::as_str) {
                 scan_script_injection(
                     rel_path,
                     content,
@@ -219,7 +221,7 @@ fn scan_workflow_yaml(rel_path: &str, content: &str, root: &Mapping, findings: &
             }
 
             let uses_str = map_get_str(step_map, "uses")
-                .and_then(YamlValue::as_str)
+                .and_then(Yaml::as_str)
                 .map(str::trim);
 
             // 2. Script injection in `actions/github-script` `with.script`
@@ -228,9 +230,9 @@ fn scan_workflow_yaml(rel_path: &str, content: &str, root: &Mapping, findings: &
                     .to_ascii_lowercase()
                     .starts_with("actions/github-script@")
                 && let Some(script) = map_get_str(step_map, "with")
-                    .and_then(YamlValue::as_mapping)
+                    .and_then(Yaml::as_hash)
                     .and_then(|w| map_get_str(w, "script"))
-                    .and_then(YamlValue::as_str)
+                    .and_then(Yaml::as_str)
             {
                 scan_script_injection(
                     rel_path,
@@ -247,8 +249,7 @@ fn scan_workflow_yaml(rel_path: &str, content: &str, root: &Mapping, findings: &
             if has_pr_target
                 && let Some(uses) = uses_str
                 && uses.to_ascii_lowercase().starts_with("actions/checkout@")
-                && let Some(with_map) =
-                    map_get_str(step_map, "with").and_then(YamlValue::as_mapping)
+                && let Some(with_map) = map_get_str(step_map, "with").and_then(Yaml::as_hash)
             {
                 check_pr_target_checkout(
                     rel_path,
@@ -320,12 +321,12 @@ fn check_pr_target_checkout(
     rel_path: &str,
     content: &str,
     job_name: &str,
-    with_map: &Mapping,
+    with_map: &YamlHash,
     search_after_line: &mut usize,
     findings: &mut Vec<Finding>,
 ) {
-    let ref_val = map_get_str(with_map, "ref").and_then(YamlValue::as_str);
-    let repo_val = map_get_str(with_map, "repository").and_then(YamlValue::as_str);
+    let ref_val = map_get_str(with_map, "ref").and_then(Yaml::as_str);
+    let repo_val = map_get_str(with_map, "repository").and_then(Yaml::as_str);
 
     let untrusted_ref = ref_val.filter(|r| is_untrusted_pr_checkout_ref(r));
     let untrusted_repo = repo_val.filter(|r| {
@@ -376,7 +377,7 @@ fn check_pr_target_checkout(
 fn check_permissions(
     rel_path: &str,
     content: &str,
-    perms: &YamlValue,
+    perms: &Yaml,
     scope_label: &str,
     untrusted_trigger: Option<&str>,
     findings: &mut Vec<Finding>,
@@ -413,7 +414,7 @@ fn check_permissions(
         return;
     };
 
-    if let Some(perm_map) = perms.as_mapping() {
+    if let Some(perm_map) = perms.as_hash() {
         let mut risky: Vec<String> = Vec::new();
         for (k, v) in perm_map {
             let Some(key) = k.as_str() else {
@@ -461,25 +462,25 @@ fn check_permissions(
     }
 }
 
-fn extract_triggers(root: &Mapping) -> HashSet<String> {
+fn extract_triggers(root: &YamlHash) -> HashSet<String> {
     let mut triggers = HashSet::new();
-    let on_val = map_get_str(root, "on").or_else(|| root.get(YamlValue::Bool(true)));
+    let on_val = map_get_str(root, "on").or_else(|| root.get(&Yaml::Boolean(true)));
     let Some(val) = on_val else {
         return triggers;
     };
 
     match val {
-        YamlValue::String(s) => {
+        Yaml::String(s) => {
             triggers.insert(s.trim().to_ascii_lowercase());
         }
-        YamlValue::Sequence(seq) => {
+        Yaml::Array(seq) => {
             for item in seq {
                 if let Some(s) = item.as_str() {
                     triggers.insert(s.trim().to_ascii_lowercase());
                 }
             }
         }
-        YamlValue::Mapping(map) => {
+        Yaml::Hash(map) => {
             for key in map.keys() {
                 if let Some(s) = key.as_str() {
                     triggers.insert(s.trim().to_ascii_lowercase());
@@ -492,8 +493,8 @@ fn extract_triggers(root: &Mapping) -> HashSet<String> {
     triggers
 }
 
-fn map_get_str<'a>(map: &'a Mapping, key: &str) -> Option<&'a YamlValue> {
-    map.get(YamlValue::String(key.to_string()))
+fn map_get_str<'a>(map: &'a YamlHash, key: &str) -> Option<&'a Yaml> {
+    map.get(&Yaml::String(key.to_string()))
 }
 
 fn is_untrusted_pr_checkout_ref(raw_ref: &str) -> bool {
