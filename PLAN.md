@@ -150,7 +150,7 @@ Ordered to remove day-1 adoption friction on existing repositories first, then e
 5. **[x] GitHub Actions Script Injection & `pull_request_target` ("Pwn Request") Checks** *(Implemented — Offline CI/CD Intrusion Defense)*
    - Extends `.github/workflows/*.{yml,yaml}` static analysis (`CheckKind::Workflow`) to catch untrusted `${{ github.event.* }}` / `${{ github.head_ref }}` interpolation inside `run:` and `actions/github-script` (`Critical`), dangerous `pull_request_target` checkouts of untrusted PR heads (`Critical`), and `permissions: write-all` or high-risk write scopes on `pull_request_target` / `issue_comment` workflows (`High`).
 6. **[x] Diff-Aware Build-Hook & Repo-Open RCE Checks** *(Implemented — Offline Supply-Chain Defense)*
-   - Flags risky lifecycle/build hooks in `package.json` (`preinstall`/`install`/`postinstall`/`prepare`), Rust `build.rs`, Python `setup.py`, `.vscode/tasks.json` (`"runOn": "folderOpen"` with JSONC support), and `.devcontainer/devcontainer.json` (`initializeCommand`/`postCreateCommand`/etc.) across both `scan` and diff-only PR checks (`diff`). *(Optional online package-age AI slopsquatting checks remain tracked as a follow-up.)*
+   - Flags risky lifecycle/build hooks in `package.json` (`preinstall`/`install`/`postinstall`/`prepare`), Rust `build.rs`, Python `setup.py`, `.vscode/tasks.json` (`"runOn": "folderOpen"` with JSONC support), and `.devcontainer/devcontainer.json` (`initializeCommand`/`postCreateCommand`/etc.) across both `scan` and diff-only PR checks (`diff`).
 7. **[x] FIRST EPSS Enrichment** *(Implemented — Threat-Prioritization Depth)*
    - Batch-queries `api.first.org/data/v1/epss` only when OSV matches `CVE-*` IDs (0 overhead on clean repos), surfaces `[EPSS]` urgency (`MALWARE > KEV > EPSS > RECENT`), elevates high-EPSS CVEs (`>= --epss-threshold` / `.aegis.toml` `scan.epss_threshold`, default `0.50`) to at least `High`, records `epss` + `epss_percentile` in JSON/SARIF `details`, and degrades gracefully on network errors.
 
@@ -168,3 +168,24 @@ Ordered to remove day-1 adoption friction on existing repositories first, then e
 2. **[x] Lockfile Registry Tampering & Diff-Only AI Slopsquatting** *(Implemented)*
    - **Offline (`supply-chain/python-extra-index-url`, `supply-chain/lockfile-unexpected-registry`, `supply-chain/cargo-insecure-source`):** Flags `--extra-index-url` and plaintext `http://` index URLs in `requirements*.txt` (dependency confusion / MITM), unexpected non-registry or plaintext `http://` `resolved` URLs in `package-lock.json`, and insecure `http://`/`git://` dependency sources in `Cargo.toml`/`Cargo.lock`.
    - **Online diff-only (`supply-chain/new-package-age` — `Medium`):** Concurrently queries npm, PyPI, and crates.io metadata for newly added package names in `aegis-ci diff` (ignoring version upgrades of pre-existing packages and silently skipping 404 private packages) to warn on brand-new packages (`< --new-package-days` / `scan.new_package_days`, default `14` days, `0` disables) before `MAL-*` advisories exist.
+
+---
+
+## 9. v0.6 Roadmap (Adoption, Developer UX & Broader Ecosystem Coverage)
+
+Ordered by leverage for real-world adoption, zero-friction onboarding, and expanded polyglot coverage:
+
+1. **Zero-Friction Adoption & Inline PR UX**
+   - **GitHub Workflow Annotations (`--format github` / `action.yml`):** Emit native `::error file=...,line=...::` / `::warning ...::` annotations directly on PR diff lines so findings appear inline even on public fork PRs where `security-events: write` (SARIF upload) is unavailable.
+   - **`aegis-ci init`:** Scaffold a tailored `.github/workflows/aegis-ci.yml`, starter `.aegis.toml`, and optional `.pre-commit-config.yaml` hook snippet in one command.
+   - **`aegis-ci baseline`:** Generate expiring `[[suppress]]` entries in `.aegis.toml` for pre-existing findings so mature repositories can adopt full `aegis-ci scan` on day 1 without hand-writing suppressions.
+   - **`aegis-ci rules`:** Print a built-in reference table of every rule ID, default severity, check category, and mode (`offline` / `online`) to simplify `.aegis.toml` customization.
+2. **Release & Distribution Polish**
+   - **`cargo-binstall` Support:** Add `[package.metadata.binstall]` to `Cargo.toml` so `cargo binstall aegis-ci` installs prebuilt GitHub Release binaries in ~1 second without compiling.
+   - **Automated `crates.io` Trusted Publishing (OIDC):** Add a `crates-io` publish job (`id-token: write`) to `.github/workflows/release.yml` once `aegis-ci` is live on `crates.io`, plus optional Homebrew tap formula updates.
+3. **False-Positive Hardening & Polyglot Supply-Chain Depth**
+   - **Extended Lockfile Tampering:** Extend `supply-chain/lockfile-unexpected-registry` from `package-lock.json` to `pnpm-lock.yaml`, `yarn.lock`, `uv.lock`, and `poetry.lock`.
+   - **Container & Additional Ecosystem Coverage:** Add `Dockerfile` supply-chain checks (`curl | sh`, unpinned `:latest` base images, hardcoded secrets in `ENV`/`ARG`) and OSV lockfile parsers for `Gemfile.lock` (Ruby) and `composer.lock` (PHP).
+   - **Real-World Calibration Corpus:** Benchmark scan latency and false-positive rate across popular open-source Rust, JS/TS, Python, and Go repositories to keep noise near zero.
+4. **Air-Gapped / Offline OSV Cache (`aegis-ci db update`)**
+   - Local cached advisory bundles for restricted/air-gapped CI networks without outbound internet access to OSV/KEV/EPSS.

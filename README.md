@@ -6,7 +6,7 @@
 
 **A fast, single-binary Rust security scanner and GitHub Action built to defend open-source repositories against AI-era threats and rapidly weaponized 1-day CVEs.**
 
-> **Development note:** Designed and developed using **Google Gemini**. See [PLAN.md](./PLAN.md) for the full architecture and Phase 2+ roadmap.
+> **Development note:** Designed and developed using **Google Gemini**. See [PLAN.md](./PLAN.md) for the full architecture and roadmap.
 
 ---
 
@@ -15,12 +15,12 @@
 AI lowers the cost of attacking open-source repositories in two distinct ways:
 
 1. **AI-Era Repository & Agent Poisoning**
-   - **Hidden Unicode & Steganography:** Trojan Source BiDi overrides, invisible zero-width characters, variation-selector payloads (`U+FE00..=U+FE0F`, `U+E0100..=U+E01EF`), and Unicode Tag blocks (`U+E0000–U+E007F`) smuggled into code, docs, or PRs to hide malicious code or prompt injections from human reviewers.
-   - **Prompt Injection & Rules-File Backdoors:** Malicious instructions, hidden HTML-comment directives, obfuscated shell/exfiltration commands, or unsafe MCP tool definitions inside agent configuration files (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `.cursorrules`, `.cursor/rules/**`, `.windsurfrules`, `.github/copilot-instructions.md`, `.github/instructions/*.instructions.md`, `.mcp.json`, `.vscode/mcp.json`, `.claude/**`).
-2. **AI-Accelerated 1-Day CVE Exploitation**
-   - Newly disclosed vulnerabilities can be weaponized within hours against unpatched dependencies and CI/CD workflows—even when no new PR is opened.
+   - **Hidden Unicode & Steganography:** Trojan Source BiDi overrides, mixed-script Cyrillic/Greek homoglyphs, invisible zero-width characters, variation-selector payloads (`U+FE00..=U+FE0F`, `U+E0100..=U+E01EF`), and Unicode Tag blocks (`U+E0000–U+E007F`) smuggled into code, docs, or PRs to hide malicious code or prompt injections from human reviewers.
+   - **Prompt Injection & Rules-File Backdoors:** Malicious instructions, hidden HTML-comment directives, zero-click Markdown/HTML image exfiltration beacons, obfuscated shell/exfiltration commands, or unsafe MCP tool definitions inside agent configuration files (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `SKILL.md`, `.cursorrules`, `.cursor/rules/**`, `.windsurfrules`, `.windsurf/rules/**`, `.clinerules`, `.github/copilot-instructions.md`, `.github/instructions/*.instructions.md`, `.github/agents/**`, `.mcp.json`, `.vscode/mcp.json`, `.claude/**`, `.codex/**`, `.gemini/**`).
+2. **AI-Accelerated Supply-Chain & 1-Day CVE Exploitation**
+   - Newly disclosed vulnerabilities, malicious packages (`MAL-*`), lockfile registry tampering, and AI-hallucinated ("slopsquatted") dependencies can be weaponized within hours against repositories and CI/CD workflows—even when no new PR is opened.
 
-`aegis-ci` unifies **offline AI-era static checks** and **threat-prioritized CVE auditing** (OSV + CISA KEV + recent-disclosure urgency) in one lightweight static Rust binary that runs locally, in pre-commit hooks, on `pull_request`, and on scheduled daily audits.
+`aegis-ci` unifies **offline AI-era & supply-chain static checks**, **diff-only package-age slopsquatting detection**, and **threat-prioritized CVE/malware auditing** (OSV + OpenSSF `MAL-*` + CISA KEV + FIRST EPSS + recent-disclosure urgency) in one lightweight static Rust binary that runs locally, in pre-commit hooks, on `pull_request`, and on scheduled daily audits.
 
 ---
 
@@ -36,11 +36,12 @@ AI lowers the cost of attacking open-source repositories in two distinct ways:
 | **Recent & Exploited CVE / Malware Audit** | Online (skippable via `--offline`) | Known vulnerabilities and active supply-chain malware across Rust, JS/TS, Python, Go, and GitHub Actions workflows via OSV (`querybatch` + `/v1/vulns/{id}` hydration), elevating OpenSSF Malicious Packages (`MAL-*` -> **`MALWARE`**, `Critical`), **CISA KEV** (`KEV`, `Critical`), **FIRST EPSS** (`EPSS`, `High+` at `>= 50%` probability), and **`RECENT`** 1-day urgency tags (`High+`) plus earliest fixed versions. |
 
 ### Supported Ecosystems & Configs
-- **Rust:** `Cargo.lock`
-- **JavaScript / TypeScript:** `package-lock.json` (v1–v3), `pnpm-lock.yaml` (v6 & v9), `yarn.lock` (v1 & Berry v2+)
-- **Python:** `uv.lock`, `poetry.lock`, `requirements*.txt`
+- **Rust:** `Cargo.toml`, `Cargo.lock`, `build.rs`
+- **JavaScript / TypeScript:** `package.json`, `package-lock.json` (v1–v3), `pnpm-lock.yaml` (v6 & v9), `yarn.lock` (v1 & Berry v2+)
+- **Python:** `uv.lock`, `poetry.lock`, `requirements*.txt`, `setup.py`
 - **Go:** `go.mod` (primary, including `replace` directives; `go.sum` fallback when no sibling `go.mod` is present)
-- **GitHub Actions:** `.github/workflows/*.{yml,yaml}` (OSV lookup + unpinned mutable tag `Medium` / floating branch `High` warnings)
+- **IDE / DevContainers:** `.vscode/tasks.json`, `.devcontainer/devcontainer.json` (JSONC supported)
+- **GitHub Actions:** `.github/workflows/*.{yml,yaml}` (OSV lookup + script injection, `pull_request_target` checkouts, dangerous permissions, and unpinned mutable tag `Medium` / floating branch `High` warnings)
 
 ---
 
@@ -59,7 +60,7 @@ cargo build --release
 
 ### `pre-commit` Hook
 
-Add `aegis-ci` to `.pre-commit-config.yaml` to block newly staged Unicode steganography, prompt injections, workflow script injections, and risky build hooks locally:
+Add `aegis-ci` to `.pre-commit-config.yaml` to block newly staged Unicode steganography, homoglyphs, prompt injections, workflow script injections, lockfile tampering, and risky build hooks locally:
 
 ```yaml
 repos:
@@ -124,7 +125,7 @@ reason = "Only affects TLS server mode; this CLI is client-only"
 expires = "2027-02-01"         # YYYY-MM-DD (UTC); expired entries resurface + warn
 ```
 
-Suppressed findings are excluded from exit-code gating, remain auditable in JSON (`suppressed`) and SARIF 2.1.0 (`suppressions`), and trigger warnings when expired or when suppressing a CISA `KEV` finding.
+Suppressed findings are excluded from exit-code gating, remain auditable in JSON (`suppressed`) and SARIF 2.1.0 (`suppressions`), and trigger warnings when expired or when suppressing an active `MALWARE` or CISA `KEV` finding.
 
 ### Exit Codes
 - `0` — No findings at or above `--fail-on` (default: `high`).
@@ -141,7 +142,7 @@ By default (`scan-mode: auto`, `scan-event: auto`, `scan-repo: auto`):
 - On **`pull_request`**: runs **diff-only mode** (`aegis-ci diff --policy-from-base`) with zero legacy backlog noise **and** scans the PR title, body, and branch name for prompt injections / hidden Unicode.
 - On **`push` / `schedule`**: runs a full-repo `aegis-ci scan` to catch brand-new 1-day CVEs and CISA KEVs.
 - On **`issues` / `issue_comment` / `discussion`**: scans untrusted metadata automatically without needing `actions/checkout`.
-- When `fail-on`, `recent-days`, or `timeout` inputs are omitted, `action.yml` defers to `.aegis.toml` (falling back to built-in defaults).
+- When `fail-on`, `recent-days`, `epss-threshold`, `new-package-days`, or `timeout` inputs are omitted, `action.yml` defers to `.aegis.toml` (falling back to built-in defaults).
 
 ### Pull Request Gate + Daily 1-Day CVE Watchdog
 
@@ -199,4 +200,4 @@ jobs:
 
 ## Roadmap
 
-See [PLAN.md](./PLAN.md) for the full architecture and roadmap (including deferred offline OSV advisory bundles for air-gapped CI).
+See [PLAN.md](./PLAN.md) for the full architecture and v0.6 roadmap (inline GitHub workflow annotations, `aegis-ci init`/`baseline`/`rules`, `cargo-binstall` & OIDC `crates.io` publishing, expanded lockfile/Dockerfile coverage, and offline OSV advisory bundles).
