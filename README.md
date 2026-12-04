@@ -64,7 +64,7 @@ Add `aegis-ci` to `.pre-commit-config.yaml` to block newly staged Unicode stegan
 ```yaml
 repos:
   - repo: https://github.com/adambernier/aegis-ci
-    rev: v0.4.0
+    rev: v0.5.0
     hooks:
       - id: aegis-ci-diff # Fast offline staged diff (use aegis-ci-diff-online for OSV/KEV/EPSS)
 ```
@@ -166,7 +166,7 @@ jobs:
       - uses: actions/checkout@v5
         with:
           fetch-depth: 0 # Recommended so PR diff mode has full merge-base history
-      - uses: adambernier/aegis-ci@v0.4.0
+      - uses: adambernier/aegis-ci@v0.5.0
         with:
           # Skip SARIF upload on public fork PRs where security-events: write is unavailable
           upload-sarif: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
@@ -190,7 +190,7 @@ jobs:
   guard-metadata:
     runs-on: ubuntu-latest
     steps:
-      - uses: adambernier/aegis-ci@v0.4.0
+      - uses: adambernier/aegis-ci@v0.5.0
         with:
           upload-sarif: false
 ```
