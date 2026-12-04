@@ -156,3 +156,15 @@ Ordered to remove day-1 adoption friction on existing repositories first, then e
 
 ### Phase 3+ / Deferred
 - **Offline OSV Cache (`aegis-ci db update`):** Local cached advisory bundles for air-gapped CI environments (deferred separately from EPSS until needed).
+
+---
+
+## 8. v0.5 Roadmap (Expanded AI-Era & Supply-Chain Defense)
+
+1. **[x] Expanded AI-Era Defense** *(Implemented — 100% Offline)*
+   - **Zero-Click Markdown Image/Link Exfiltration (`ai-config/markdown-exfiltration`, `event/markdown-exfiltration` — `Critical`):** Detects Markdown `![...](https://...)` and HTML `<img src="https://...">` exfiltration beacons carrying template placeholders (`${...}`, `{{...}}`, `<SECRET>`, `<TOKEN>`, `<ENV>`, etc.) or secret-bearing query params across committed AI configs and PR/issue metadata, while ignoring standard badges and screenshots.
+   - **Newer Coding-Agent Configs & Overly Broad MCP Mounts (`ai-config/mcp-overbroad-mount` — `High`):** Expands `is_ai_config_path` to `.codex/**`, `.gemini/**`, `.github/agents/**`, `.windsurf/rules/**`, `.clinerules`, `.clinerules/**`, and `SKILL.md`; flags MCP server arguments mounting `/`, `~`/`$HOME`, `/etc`, `~/.ssh`, `~/.aws`, `~/.gnupg`, or `~/.kube` while allowing project-scoped mounts (`.`, `./src`, `${workspaceFolder}`).
+   - **Mixed-Script Unicode Homoglyphs (`unicode/mixed-script-homoglyph` — `High`):** Detects ASCII Latin letters mixed with Cyrillic/Greek lookalike characters within the same identifier token or URL hostname (catching Trojan Source identifier spoofing and homoglyph domains without flagging pure Cyrillic/Greek text or math symbols like `α_1`).
+2. **Lockfile Registry Tampering & Diff-Only AI Slopsquatting** *(Follow-Up)*
+   - **Offline:** Flags `--extra-index-url` in `requirements*.txt` (dependency confusion), unexpected non-registry `resolved` hosts in `package-lock.json`, and insecure `http://` git dependencies in `Cargo.toml`/`Cargo.lock`.
+   - **Online (diff-only):** Queries npm/PyPI/crates.io metadata for newly added packages in `aegis-ci diff` to warn on brand-new packages (`< 14 days` old) before `MAL-*` advisories exist.

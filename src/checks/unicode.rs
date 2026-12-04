@@ -16,6 +16,7 @@ pub fn scan_content(rel_path: &str, content: &str) -> Vec<Finding> {
         scan_line_tag_blocks(rel_path, line_num, &chars, &mut findings);
         scan_line_variation_selectors(rel_path, line_num, &chars, &mut findings);
         scan_line_zero_width(rel_path, line_num, line_idx == 0, &chars, &mut findings);
+        scan_line_mixed_script_homoglyphs(rel_path, line_num, &chars, &mut findings);
     }
 
     findings
@@ -237,6 +238,131 @@ fn scan_line_zero_width(
                 "codepoints": found_codes,
             })),
         });
+    }
+}
+
+fn scan_line_mixed_script_homoglyphs(
+    rel_path: &str,
+    line_num: usize,
+    chars: &[char],
+    out: &mut Vec<Finding>,
+) {
+    let mut i = 0;
+    while i < chars.len() {
+        if !chars[i].is_alphanumeric() {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < chars.len() && chars[i].is_alphanumeric() {
+            i += 1;
+        }
+        let token = &chars[start..i];
+
+        if !token.iter().any(|c| c.is_ascii_alphabetic()) {
+            continue;
+        }
+
+        let mut confusables: Vec<String> = Vec::new();
+        let mut first_col: Option<usize> = None;
+        for (offset, &ch) in token.iter().enumerate() {
+            if let Some((script, ascii_equiv)) = confusable_homoglyph(ch) {
+                first_col.get_or_insert(start + offset + 1);
+                confusables.push(format!(
+                    "U+{:04X} ({script}, looks like '{ascii_equiv}')",
+                    ch as u32
+                ));
+            }
+        }
+
+        if let Some(col) = first_col {
+            let token_str: String = token.iter().collect();
+            let preview: Vec<&str> = confusables.iter().take(4).map(String::as_str).collect();
+            out.push(Finding {
+                rule_id: "unicode/mixed-script-homoglyph".to_string(),
+                check: CheckKind::Unicode,
+                severity: Severity::High,
+                urgency: Vec::new(),
+                title: "Mixed-script Unicode homoglyph detected".to_string(),
+                message: format!(
+                    "Token {:?} mixes ASCII Latin letters with confusable non-Latin lookalike character(s): {}",
+                    token_str,
+                    preview.join(", ")
+                ),
+                path: rel_path.to_string(),
+                line: Some(line_num),
+                column: Some(col),
+                remediation: Some(
+                    "Replace confusable Cyrillic/Greek lookalike characters with standard ASCII Latin characters to prevent identifier or domain spoofing."
+                        .to_string(),
+                ),
+                details: Some(json!({
+                    "token": token_str,
+                    "confusables": confusables,
+                })),
+            });
+        }
+    }
+}
+
+fn confusable_homoglyph(ch: char) -> Option<(&'static str, char)> {
+    match ch {
+        // Cyrillic lowercase lookalikes
+        '\u{0430}' => Some(("Cyrillic", 'a')),
+        '\u{0441}' => Some(("Cyrillic", 'c')),
+        '\u{0435}' => Some(("Cyrillic", 'e')),
+        '\u{0456}' => Some(("Cyrillic", 'i')),
+        '\u{0458}' => Some(("Cyrillic", 'j')),
+        '\u{043E}' => Some(("Cyrillic", 'o')),
+        '\u{0440}' => Some(("Cyrillic", 'p')),
+        '\u{0455}' => Some(("Cyrillic", 's')),
+        '\u{0445}' => Some(("Cyrillic", 'x')),
+        '\u{0443}' => Some(("Cyrillic", 'y')),
+        '\u{0501}' => Some(("Cyrillic", 'd')),
+        '\u{051B}' => Some(("Cyrillic", 'q')),
+        '\u{051D}' => Some(("Cyrillic", 'w')),
+        // Cyrillic uppercase lookalikes
+        '\u{0410}' => Some(("Cyrillic", 'A')),
+        '\u{0412}' => Some(("Cyrillic", 'B')),
+        '\u{0421}' => Some(("Cyrillic", 'C')),
+        '\u{0415}' => Some(("Cyrillic", 'E')),
+        '\u{041D}' => Some(("Cyrillic", 'H')),
+        '\u{0406}' => Some(("Cyrillic", 'I')),
+        '\u{0408}' => Some(("Cyrillic", 'J')),
+        '\u{041A}' => Some(("Cyrillic", 'K')),
+        '\u{041C}' => Some(("Cyrillic", 'M')),
+        '\u{041E}' => Some(("Cyrillic", 'O')),
+        '\u{0420}' => Some(("Cyrillic", 'P')),
+        '\u{0405}' => Some(("Cyrillic", 'S')),
+        '\u{0422}' => Some(("Cyrillic", 'T')),
+        '\u{0425}' => Some(("Cyrillic", 'X')),
+        // Greek lowercase lookalikes
+        '\u{03B1}' => Some(("Greek", 'a')),
+        '\u{03B5}' => Some(("Greek", 'e')),
+        '\u{03B9}' => Some(("Greek", 'i')),
+        '\u{03BA}' => Some(("Greek", 'k')),
+        '\u{03BD}' => Some(("Greek", 'v')),
+        '\u{03BF}' => Some(("Greek", 'o')),
+        '\u{03C1}' => Some(("Greek", 'p')),
+        '\u{03C4}' => Some(("Greek", 't')),
+        '\u{03C5}' => Some(("Greek", 'u')),
+        '\u{03C7}' => Some(("Greek", 'x')),
+        // Greek uppercase lookalikes
+        '\u{0391}' => Some(("Greek", 'A')),
+        '\u{0392}' => Some(("Greek", 'B')),
+        '\u{0395}' => Some(("Greek", 'E')),
+        '\u{0396}' => Some(("Greek", 'Z')),
+        '\u{0397}' => Some(("Greek", 'H')),
+        '\u{0399}' => Some(("Greek", 'I')),
+        '\u{039A}' => Some(("Greek", 'K')),
+        '\u{039C}' => Some(("Greek", 'M')),
+        '\u{039D}' => Some(("Greek", 'N')),
+        '\u{039F}' => Some(("Greek", 'O')),
+        '\u{03A1}' => Some(("Greek", 'P')),
+        '\u{03A4}' => Some(("Greek", 'T')),
+        '\u{03A5}' => Some(("Greek", 'Y')),
+        '\u{03A7}' => Some(("Greek", 'X')),
+        _ => None,
     }
 }
 
@@ -480,5 +606,23 @@ mod tests {
         assert_eq!(findings[0].severity, Severity::Medium);
         assert_eq!(findings[0].line, Some(1));
         assert_eq!(findings[1].line, Some(2));
+    }
+
+    #[test]
+    fn detects_mixed_script_homoglyphs_without_flagging_pure_scripts_or_math() {
+        // Cyrillic `а` (U+0430) spoofed inside Latin identifier and domain
+        let spoofed = "let is_\u{0430}dmin = check(\"https://p\u{0430}ypal.com\");\n";
+        let findings = scan_content("src/auth.rs", spoofed);
+        assert_eq!(findings.len(), 2);
+        assert!(
+            findings
+                .iter()
+                .all(|f| f.rule_id == "unicode/mixed-script-homoglyph"
+                    && f.severity == Severity::High)
+        );
+
+        // Pure Cyrillic, pure Greek, pure ASCII, and underscore-separated Greek math -> 0 findings
+        let benign = "let greeting = \"Привет мир\";\nlet city = \"Αθήνα\";\nlet α_max = 1.0;\n";
+        assert!(scan_content("src/i18n.rs", benign).is_empty());
     }
 }
