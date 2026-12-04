@@ -63,6 +63,7 @@ pub enum CheckKind {
     Cve,
     Event,
     Workflow,
+    SupplyChain,
 }
 
 impl CheckKind {
@@ -73,6 +74,7 @@ impl CheckKind {
             Self::Cve => "cve",
             Self::Event => "event",
             Self::Workflow => "workflow",
+            Self::SupplyChain => "supply_chain",
         }
     }
 }

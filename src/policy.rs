@@ -34,6 +34,11 @@ const KNOWN_STATIC_RULES: &[&str] = &[
     "event/instruction-override",
     "event/hidden-comment-directive",
     "event/shell-exfiltration",
+    "supply-chain/vscode-auto-task",
+    "supply-chain/devcontainer-hook",
+    "supply-chain/package-install-hook",
+    "supply-chain/build-script-exec",
+    "supply-chain/python-setup-hook",
 ];
 
 #[derive(Debug, Error)]

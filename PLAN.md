@@ -79,6 +79,7 @@ aegis-ci/
 │       ├── unicode.rs
 │       ├── ai_config.rs
 │       ├── event.rs         # GitHub PR/issue/comment metadata & stdin scanner
+│       ├── supply_chain.rs  # Build hooks (package.json, build.rs, setup.py) & repo-open IDE/devcontainer RCE
 │       └── cve.rs
 └── tests/
     └── fixtures/            # Benign & adversarial unit/integration test fixtures
@@ -148,8 +149,8 @@ Ordered to remove day-1 adoption friction on existing repositories first, then e
    - Elevates OpenSSF Malicious Packages advisories (`MAL-*` in OSV, which often lack CVSS scores or `CVE-*` aliases) to **`Critical`** severity with an explicit **`MALWARE`** urgency tag, top-priority sorting, malware-specific title/remediation ("remove immediately and rotate credentials"), and warning on suppression.
 5. **[x] GitHub Actions Script Injection & `pull_request_target` ("Pwn Request") Checks** *(Implemented — Offline CI/CD Intrusion Defense)*
    - Extends `.github/workflows/*.{yml,yaml}` static analysis (`CheckKind::Workflow`) to catch untrusted `${{ github.event.* }}` / `${{ github.head_ref }}` interpolation inside `run:` and `actions/github-script` (`Critical`), dangerous `pull_request_target` checkouts of untrusted PR heads (`Critical`), and `permissions: write-all` or high-risk write scopes on `pull_request_target` / `issue_comment` workflows (`High`).
-6. **Diff-Aware Build-Hook & Repo-Open RCE Checks** *(Tier 2 — Built on `diff`)*
-   - Alerts on risky additions/edits to `build.rs`, `package.json` `preinstall`/`install`/`postinstall`, `setup.py`, `.vscode/tasks.json` (`"runOn": "folderOpen"`), and `.devcontainer/devcontainer.json` (`postCreateCommand` / `initializeCommand`) invoking network/shell/exfiltration commands, plus optional package-age checks to catch AI slopsquatting.
+6. **[x] Diff-Aware Build-Hook & Repo-Open RCE Checks** *(Implemented — Offline Supply-Chain Defense)*
+   - Flags risky lifecycle/build hooks in `package.json` (`preinstall`/`install`/`postinstall`/`prepare`), Rust `build.rs`, Python `setup.py`, `.vscode/tasks.json` (`"runOn": "folderOpen"` with JSONC support), and `.devcontainer/devcontainer.json` (`initializeCommand`/`postCreateCommand`/etc.) across both `scan` and diff-only PR checks (`diff`). *(Optional online package-age AI slopsquatting checks remain tracked as a follow-up.)*
 7. **FIRST EPSS Enrichment** *(Tier 2 — Threat-Prioritization Depth)*
    - Batch-queries `api.first.org/data/v1/epss` for matched CVE IDs to surface exploitation-probability urgency (`EPSS`, e.g. `>= 50%`), bridging the gap between `RECENT` (disclosure age) and `KEV` (confirmed in-the-wild exploitation).
 
