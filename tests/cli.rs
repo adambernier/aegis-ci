@@ -306,8 +306,11 @@ fn event_subcommand_scans_github_event_json_and_env_vars() {
         .expect("run");
     assert_eq!(pass_high.status.code(), Some(0));
 
+    // Even when ambient GITHUB_EVENT_NAME=push is set (like in GitHub Actions push CI),
+    // passing --event-json explicitly infers from the file rather than ambient GITHUB_EVENT_NAME.
     let fail_medium = bin()
         .current_dir(dir.path())
+        .env("GITHUB_EVENT_NAME", "push")
         .args(["event", "--fail-on", "medium", "--event-json"])
         .arg(&event_file)
         .output()

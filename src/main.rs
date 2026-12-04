@@ -539,6 +539,7 @@ fn run_event(args: EventArgs) -> ExitCode {
         r.findings = scan_text(&args.label, &buf);
         r
     } else {
+        let used_env_event_path = args.event_json.is_none();
         let event_path = match args.event_json.or_else(|| {
             env::var("GITHUB_EVENT_PATH")
                 .ok()
@@ -563,9 +564,13 @@ fn run_event(args: EventArgs) -> ExitCode {
         };
 
         let event_name = args.event_name.or_else(|| {
-            env::var("GITHUB_EVENT_NAME")
-                .ok()
-                .filter(|v| !v.trim().is_empty())
+            used_env_event_path
+                .then(|| {
+                    env::var("GITHUB_EVENT_NAME")
+                        .ok()
+                        .filter(|v| !v.trim().is_empty())
+                })
+                .flatten()
         });
 
         let (fields_scanned, findings) = scan_github_event(&payload, event_name.as_deref());
