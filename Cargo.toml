@@ -15,6 +15,7 @@ exclude = [
   ".aegis.toml",
   ".pre-commit-hooks.yaml",
   "PLAN.md",
+  "RELEASING.md",
 ]
 
 [dependencies]
