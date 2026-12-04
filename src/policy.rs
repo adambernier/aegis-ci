@@ -45,6 +45,10 @@ const KNOWN_STATIC_RULES: &[&str] = &[
     "supply-chain/package-install-hook",
     "supply-chain/build-script-exec",
     "supply-chain/python-setup-hook",
+    "supply-chain/python-extra-index-url",
+    "supply-chain/lockfile-unexpected-registry",
+    "supply-chain/cargo-insecure-source",
+    "supply-chain/new-package-age",
 ];
 
 #[derive(Debug, Error)]
@@ -101,6 +105,7 @@ pub struct ScanPolicy {
     pub fail_on: Option<Severity>,
     pub recent_days: Option<u64>,
     pub epss_threshold: Option<f64>,
+    pub new_package_days: Option<u64>,
     pub timeout: Option<u64>,
     pub offline: Option<bool>,
     pub strict_network: Option<bool>,

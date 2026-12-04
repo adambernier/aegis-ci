@@ -10,6 +10,10 @@ use aegis_ci::checks::cve::{
     DEFAULT_OSV_BASE_URL, KevCatalog, audit_components, build_http_client, fetch_cisa_kev,
 };
 use aegis_ci::checks::event::{load_event_json, scan_github_event, scan_text};
+use aegis_ci::checks::package_age::{
+    DEFAULT_CRATES_IO_URL, DEFAULT_NEW_PACKAGE_DAYS, DEFAULT_NPM_REGISTRY_URL, DEFAULT_PYPI_URL,
+    PackageAgeConfig, audit_new_packages,
+};
 use aegis_ci::checks::run_offline_checks;
 use aegis_ci::finding::{OutputFormat, ScanReport, Severity};
 use aegis_ci::git_diff::{load_base_policy, resolve_diff, run_local_diff_checks};
@@ -146,6 +150,10 @@ struct DiffArgs {
     /// Mark CVEs with FIRST EPSS probability >= threshold (0.0..=1.0) as EPSS (default: 0.50, or .aegis.toml)
     #[arg(long)]
     epss_threshold: Option<f64>,
+
+    /// Warn on newly added npm/PyPI/crates.io packages younger than this many days (0 disables; default: 14, or .aegis.toml)
+    #[arg(long)]
+    new_package_days: Option<u64>,
 
     /// Per-request network timeout in seconds (default: 10, or .aegis.toml)
     #[arg(long)]
@@ -458,6 +466,10 @@ async fn run_diff(args: DiffArgs) -> ExitCode {
                 return ExitCode::from(EXIT_ERROR);
             }
         };
+    let new_package_days = args
+        .new_package_days
+        .or(policy.scan.new_package_days)
+        .unwrap_or(DEFAULT_NEW_PACKAGE_DAYS);
     let timeout_secs = args
         .timeout
         .or(policy.scan.timeout)
@@ -489,36 +501,78 @@ async fn run_diff(args: DiffArgs) -> ExitCode {
     }
 
     let mut network_errors: usize = 0;
-    if !offline && !local_res.new_components.is_empty() {
+    let run_cve_audit = !offline && !local_res.new_components.is_empty();
+    let run_age_audit = !offline && new_package_days > 0 && !local_res.added_packages.is_empty();
+    if run_cve_audit || run_age_audit {
+        let timeout = Duration::from_secs(timeout_secs);
         let cve_config = CveConfig {
             osv_base_url: env::var("AEGIS_OSV_URL")
                 .unwrap_or_else(|_| DEFAULT_OSV_BASE_URL.to_string()),
             cisa_kev_url: env::var("AEGIS_KEV_URL")
                 .unwrap_or_else(|_| DEFAULT_CISA_KEV_URL.to_string()),
-            first_epss_url: resolve_epss_url(),
+            first_epss_url: resolve_optional_url("AEGIS_EPSS_URL", DEFAULT_FIRST_EPSS_URL),
             epss_threshold,
             recent_days,
-            timeout: Duration::from_secs(timeout_secs),
+            timeout,
             ..CveConfig::default()
         };
+        let age_config = PackageAgeConfig {
+            npm_registry_url: resolve_optional_url(
+                "AEGIS_NPM_REGISTRY_URL",
+                DEFAULT_NPM_REGISTRY_URL,
+            ),
+            pypi_url: resolve_optional_url("AEGIS_PYPI_URL", DEFAULT_PYPI_URL),
+            crates_io_url: resolve_optional_url("AEGIS_CRATES_IO_URL", DEFAULT_CRATES_IO_URL),
+            min_age_days: new_package_days,
+            timeout,
+            ..PackageAgeConfig::default()
+        };
 
-        match build_http_client(cve_config.timeout) {
+        match build_http_client(timeout) {
             Ok(client) => {
-                let kev = match fetch_cisa_kev(&client, &cve_config.cisa_kev_url).await {
-                    Ok(catalog) => catalog,
-                    Err(err) => {
-                        report
-                            .warnings
-                            .push(format!("{err}; continuing without CISA KEV enrichment"));
-                        network_errors += 1;
-                        KevCatalog::default()
+                let cve_fut = async {
+                    if !run_cve_audit {
+                        return (Vec::new(), Vec::new(), 0usize);
                     }
+                    let mut warnings = Vec::new();
+                    let mut errs = 0usize;
+                    let kev = match fetch_cisa_kev(&client, &cve_config.cisa_kev_url).await {
+                        Ok(catalog) => catalog,
+                        Err(err) => {
+                            warnings.push(format!("{err}; continuing without CISA KEV enrichment"));
+                            errs += 1;
+                            KevCatalog::default()
+                        }
+                    };
+                    let cve_res =
+                        audit_components(&client, &local_res.new_components, &kev, &cve_config)
+                            .await;
+                    warnings.extend(cve_res.warnings);
+                    errs += cve_res.network_errors;
+                    (cve_res.findings, warnings, errs)
                 };
-                let cve_res =
-                    audit_components(&client, &local_res.new_components, &kev, &cve_config).await;
-                report.findings.extend(cve_res.findings);
-                report.warnings.extend(cve_res.warnings);
-                network_errors += cve_res.network_errors;
+
+                let age_fut = async {
+                    if !run_age_audit {
+                        return (Vec::new(), Vec::new(), 0usize);
+                    }
+                    let age_res =
+                        audit_new_packages(&client, &local_res.added_packages, &age_config).await;
+                    (age_res.findings, age_res.warnings, age_res.network_errors)
+                };
+
+                let (
+                    (cve_findings, cve_warnings, cve_errs),
+                    (age_findings, age_warnings, age_errs),
+                ) = tokio::join!(cve_fut, age_fut);
+
+                report.findings.extend(cve_findings);
+                report.warnings.extend(cve_warnings);
+                network_errors += cve_errs;
+
+                report.findings.extend(age_findings);
+                report.warnings.extend(age_warnings);
+                network_errors += age_errs;
             }
             Err(err) => {
                 report
@@ -754,7 +808,11 @@ fn resolve_epss_threshold(cli: Option<f64>, policy: Option<f64>) -> Result<f64, 
 }
 
 fn resolve_epss_url() -> Option<String> {
-    match env::var("AEGIS_EPSS_URL") {
+    resolve_optional_url("AEGIS_EPSS_URL", DEFAULT_FIRST_EPSS_URL)
+}
+
+fn resolve_optional_url(env_var: &str, default_url: &str) -> Option<String> {
+    match env::var(env_var) {
         Ok(raw) => {
             let trimmed = raw.trim();
             if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("off") {
@@ -763,6 +821,6 @@ fn resolve_epss_url() -> Option<String> {
                 Some(trimmed.to_string())
             }
         }
-        Err(_) => Some(DEFAULT_FIRST_EPSS_URL.to_string()),
+        Err(_) => Some(default_url.to_string()),
     }
 }

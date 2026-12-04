@@ -5,6 +5,7 @@ use std::process::Command;
 
 use thiserror::Error;
 
+use crate::checks::package_age::normalize_package_name;
 use crate::checks::run_offline_checks_on_content;
 use crate::finding::Finding;
 use crate::inventory::{Component, Ecosystem, extract_inventory_from_contents, is_inventory_path};
@@ -57,6 +58,7 @@ pub struct DiffLocalResult {
     pub files_scanned: usize,
     pub findings: Vec<Finding>,
     pub new_components: Vec<Component>,
+    pub added_packages: Vec<Component>,
     pub warnings: Vec<String>,
     pub policy_file_modified: bool,
 }
@@ -306,11 +308,16 @@ pub fn run_local_diff_checks(
                 result
                     .findings
                     .extend(diff_findings(head_inv.findings, base_inv.findings));
+                result.added_packages.extend(diff_added_packages(
+                    &head_inv.components,
+                    &base_inv.components,
+                ));
                 result
                     .new_components
                     .extend(diff_components(head_inv.components, base_inv.components));
             } else {
                 result.findings.extend(head_inv.findings);
+                result.added_packages.extend(head_inv.components.clone());
                 result.new_components.extend(head_inv.components);
             }
         }
@@ -344,6 +351,22 @@ pub fn diff_findings(head: Vec<Finding>, base: Vec<Finding>) -> Vec<Finding> {
     }
 
     newly_introduced
+}
+
+/// Return components whose `(ecosystem, normalized_name)` did not appear at all in `base`
+/// (excluding version upgrades of already-present packages).
+pub fn diff_added_packages(head: &[Component], base: &[Component]) -> Vec<Component> {
+    let base_names: HashSet<(Ecosystem, String)> = base
+        .iter()
+        .map(|c| (c.ecosystem, normalize_package_name(c.ecosystem, &c.name)))
+        .collect();
+
+    head.iter()
+        .filter(|c| {
+            !base_names.contains(&(c.ecosystem, normalize_package_name(c.ecosystem, &c.name)))
+        })
+        .cloned()
+        .collect()
 }
 
 /// Semantic set-difference of extracted dependency/workflow components (`head - base`)

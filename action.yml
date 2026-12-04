@@ -21,6 +21,10 @@ inputs:
     description: "Flag CVEs with FIRST EPSS probability >= threshold (0.0..=1.0) as EPSS; defaults to .aegis.toml or 0.50"
     required: false
     default: ""
+  new-package-days:
+    description: "Warn on newly added npm/PyPI/crates.io packages younger than this many days in diff mode (0 disables); defaults to .aegis.toml or 14"
+    required: false
+    default: ""
   timeout:
     description: "Per-request network timeout in seconds; defaults to .aegis.toml or 10"
     required: false
@@ -195,6 +199,7 @@ runs:
         FAIL_ON: ${{ inputs.fail-on }}
         RECENT_DAYS: ${{ inputs.recent-days }}
         EPSS_THRESHOLD: ${{ inputs.epss-threshold }}
+        NEW_PACKAGE_DAYS: ${{ inputs.new-package-days }}
         TIMEOUT: ${{ inputs.timeout }}
         OFFLINE: ${{ inputs.offline }}
         STRICT_NETWORK: ${{ inputs.strict-network }}
@@ -285,6 +290,9 @@ runs:
             if [[ -z "${CONFIG}" && "${NO_CONFIG}" != "true" ]]; then
               args+=(--policy-from-base)
             fi
+          fi
+          if [[ -n "${NEW_PACKAGE_DAYS}" ]]; then
+            args+=(--new-package-days "${NEW_PACKAGE_DAYS}")
           fi
         else
           args=(scan "${SCAN_PATH}")

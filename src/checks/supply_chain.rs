@@ -1,21 +1,28 @@
+use std::collections::HashSet;
 use std::sync::LazyLock;
 
 use regex::Regex;
 use serde_json::{Value, json};
 
 use crate::finding::{CheckKind, Finding, Severity};
+use crate::inventory::python::is_requirements_path;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SupplyChainKind {
     VscodeTasks,
     Devcontainer,
     PackageJson,
+    PackageLockJson,
     RustBuildScript,
     PythonSetupPy,
+    PythonRequirements,
+    CargoToml,
+    CargoLock,
 }
 
-/// Classify whether `rel_path` (normalized POSIX relative path) is a build-hook
-/// or repo-open IDE/devcontainer execution target.
+/// Classify whether `rel_path` (normalized POSIX relative path) is a build-hook,
+/// repo-open IDE/devcontainer execution target, or lockfile/manifest subject to
+/// supply-chain registry tampering checks.
 pub fn classify_supply_chain_path(rel_path: &str) -> Option<SupplyChainKind> {
     let normalized = rel_path.trim_start_matches("./");
     let lower = normalized.to_ascii_lowercase();
@@ -35,16 +42,25 @@ pub fn classify_supply_chain_path(rel_path: &str) -> Option<SupplyChainKind> {
         return Some(SupplyChainKind::Devcontainer);
     }
 
+    if is_requirements_path(normalized) {
+        return Some(SupplyChainKind::PythonRequirements);
+    }
+
     match file_name {
         "package.json" => Some(SupplyChainKind::PackageJson),
+        "package-lock.json" => Some(SupplyChainKind::PackageLockJson),
         "build.rs" => Some(SupplyChainKind::RustBuildScript),
         "setup.py" => Some(SupplyChainKind::PythonSetupPy),
+        "cargo.toml" => Some(SupplyChainKind::CargoToml),
+        "cargo.lock" => Some(SupplyChainKind::CargoLock),
         _ => None,
     }
 }
 
-/// Scan build hooks (`package.json`, `build.rs`, `setup.py`) and IDE/devcontainer
-/// repo-open execution configs (`.vscode/tasks.json`, `.devcontainer/devcontainer.json`).
+/// Scan build hooks (`package.json`, `build.rs`, `setup.py`), IDE/devcontainer
+/// repo-open execution configs (`.vscode/tasks.json`, `.devcontainer/devcontainer.json`),
+/// and lockfile/manifest registry tampering vectors (`requirements*.txt`, `package-lock.json`,
+/// `Cargo.toml`, `Cargo.lock`).
 pub fn scan_content(rel_path: &str, content: &str) -> Vec<Finding> {
     let Some(kind) = classify_supply_chain_path(rel_path) else {
         return Vec::new();
@@ -55,8 +71,16 @@ pub fn scan_content(rel_path: &str, content: &str) -> Vec<Finding> {
         SupplyChainKind::VscodeTasks => scan_vscode_tasks(rel_path, content, &mut findings),
         SupplyChainKind::Devcontainer => scan_devcontainer(rel_path, content, &mut findings),
         SupplyChainKind::PackageJson => scan_package_json(rel_path, content, &mut findings),
+        SupplyChainKind::PackageLockJson => {
+            scan_package_lock_json(rel_path, content, &mut findings)
+        }
         SupplyChainKind::RustBuildScript => scan_rust_build_rs(rel_path, content, &mut findings),
         SupplyChainKind::PythonSetupPy => scan_python_setup_py(rel_path, content, &mut findings),
+        SupplyChainKind::PythonRequirements => {
+            scan_python_requirements(rel_path, content, &mut findings)
+        }
+        SupplyChainKind::CargoToml => scan_cargo_toml(rel_path, content, &mut findings),
+        SupplyChainKind::CargoLock => scan_cargo_lock(rel_path, content, &mut findings),
     }
     findings
 }
@@ -401,6 +425,414 @@ fn scan_python_setup_py(rel_path: &str, content: &str, out: &mut Vec<Finding>) {
     }
 }
 
+fn scan_python_requirements(rel_path: &str, content: &str, out: &mut Vec<Finding>) {
+    for (idx, raw_line) in content.lines().enumerate() {
+        let line_num = idx + 1;
+        let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
+        let without_comment = line.split('#').next().unwrap_or(line).trim();
+        let cleaned = without_comment.trim_end_matches('\\').trim();
+        if cleaned.is_empty() {
+            continue;
+        }
+
+        let tokens: Vec<&str> = cleaned.split_whitespace().collect();
+        let mut i = 0;
+        while i < tokens.len() {
+            let tok = tokens[i];
+            let (flag, url_opt) = if let Some(val) = tok.strip_prefix("--extra-index-url=") {
+                ("--extra-index-url", Some(val))
+            } else if tok == "--extra-index-url" {
+                i += 1;
+                ("--extra-index-url", tokens.get(i).copied())
+            } else if let Some(val) = tok.strip_prefix("--index-url=") {
+                ("--index-url", Some(val))
+            } else if tok == "--index-url" || tok == "-i" {
+                i += 1;
+                (tok, tokens.get(i).copied())
+            } else {
+                i += 1;
+                continue;
+            };
+
+            let raw_url = url_opt
+                .unwrap_or("")
+                .trim_matches(|c| matches!(c, '"' | '\''));
+            let is_plaintext_remote = is_insecure_http_url(raw_url);
+
+            if flag == "--extra-index-url" {
+                let severity = if is_plaintext_remote {
+                    Severity::Critical
+                } else {
+                    Severity::High
+                };
+                let title = if is_plaintext_remote {
+                    "Plaintext `--extra-index-url` in Python requirements (dependency confusion + MITM)"
+                } else {
+                    "Python `--extra-index-url` enables dependency confusion attacks"
+                };
+                out.push(Finding {
+                    rule_id: "supply-chain/python-extra-index-url".to_string(),
+                    check: CheckKind::SupplyChain,
+                    severity,
+                    urgency: Vec::new(),
+                    title: title.to_string(),
+                    message: format!(
+                        "`{flag}` points pip at `{}` alongside public PyPI, allowing an attacker to hijack internal package names by publishing a higher version on PyPI.",
+                        truncate_snippet(raw_url, 140)
+                    ),
+                    path: rel_path.to_string(),
+                    line: Some(line_num),
+                    column: None,
+                    remediation: Some(
+                        "Replace `--extra-index-url` with a single HTTPS `--index-url` backed by a private mirror/proxy, or pin hashes with `--require-hashes`."
+                            .to_string(),
+                    ),
+                    details: Some(json!({
+                        "ecosystem": "PyPI",
+                        "flag": flag,
+                        "url": raw_url,
+                        "plaintext": is_plaintext_remote,
+                    })),
+                });
+            } else if is_plaintext_remote {
+                out.push(Finding {
+                    rule_id: "supply-chain/python-extra-index-url".to_string(),
+                    check: CheckKind::SupplyChain,
+                    severity: Severity::Critical,
+                    urgency: Vec::new(),
+                    title: "Plaintext HTTP package index URL in Python requirements".to_string(),
+                    message: format!(
+                        "`{flag}` uses unencrypted HTTP index `{}`.",
+                        truncate_snippet(raw_url, 140)
+                    ),
+                    path: rel_path.to_string(),
+                    line: Some(line_num),
+                    column: None,
+                    remediation: Some(
+                        "Switch the Python package index URL to `https://` to prevent MITM package tampering."
+                            .to_string(),
+                    ),
+                    details: Some(json!({
+                        "ecosystem": "PyPI",
+                        "flag": flag,
+                        "url": raw_url,
+                        "plaintext": true,
+                    })),
+                });
+            }
+
+            i += 1;
+        }
+    }
+}
+
+const OFFICIAL_NPM_REGISTRY_HOSTS: &[&str] = &["registry.npmjs.org", "registry.yarnpkg.com"];
+
+fn scan_package_lock_json(rel_path: &str, content: &str, out: &mut Vec<Finding>) {
+    let Ok(root) = serde_json::from_str::<Value>(content) else {
+        return;
+    };
+
+    let mut seen: HashSet<(String, String)> = HashSet::new();
+
+    if let Some(packages) = root.get("packages").and_then(Value::as_object) {
+        for (pkg_key, pkg_val) in packages {
+            if pkg_key.is_empty() {
+                continue;
+            }
+            if pkg_val
+                .get("link")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+            {
+                continue;
+            }
+            let Some(resolved) = pkg_val.get("resolved").and_then(Value::as_str) else {
+                continue;
+            };
+            let pkg_name = pkg_val
+                .get("name")
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned)
+                .unwrap_or_else(|| npm_name_from_package_key(pkg_key));
+
+            check_npm_resolved_url(rel_path, content, &pkg_name, resolved, &mut seen, out);
+        }
+    } else if let Some(deps) = root.get("dependencies").and_then(Value::as_object) {
+        scan_package_lock_v1_deps(rel_path, content, deps, &mut seen, out);
+    }
+}
+
+fn scan_package_lock_v1_deps(
+    rel_path: &str,
+    content: &str,
+    deps: &serde_json::Map<String, Value>,
+    seen: &mut HashSet<(String, String)>,
+    out: &mut Vec<Finding>,
+) {
+    for (name, val) in deps {
+        if let Some(resolved) = val.get("resolved").and_then(Value::as_str) {
+            check_npm_resolved_url(rel_path, content, name, resolved, seen, out);
+        }
+        if let Some(nested) = val.get("dependencies").and_then(Value::as_object) {
+            scan_package_lock_v1_deps(rel_path, content, nested, seen, out);
+        }
+    }
+}
+
+fn check_npm_resolved_url(
+    rel_path: &str,
+    content: &str,
+    pkg_name: &str,
+    resolved: &str,
+    seen: &mut HashSet<(String, String)>,
+    out: &mut Vec<Finding>,
+) {
+    let trimmed = resolved.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    let is_http = lower.starts_with("http://");
+    let is_https = lower.starts_with("https://");
+    if !is_http && !is_https {
+        return;
+    }
+
+    let Some(host) = extract_url_host(trimmed) else {
+        return;
+    };
+    if is_localhost_host(&host) {
+        return;
+    }
+
+    let is_official = OFFICIAL_NPM_REGISTRY_HOSTS.contains(&host.as_str());
+    if is_https && is_official {
+        return;
+    }
+
+    if !seen.insert((pkg_name.to_string(), trimmed.to_string())) {
+        return;
+    }
+
+    let (severity, title, message) = if is_http {
+        (
+            Severity::Critical,
+            format!("Plaintext HTTP tarball URL for `{pkg_name}` in package-lock.json"),
+            format!(
+                "Dependency `{pkg_name}` resolves over unencrypted HTTP (`{}`), enabling MITM tarball substitution.",
+                truncate_snippet(trimmed, 140)
+            ),
+        )
+    } else {
+        (
+            Severity::High,
+            format!("Unexpected non-registry tarball host for `{pkg_name}` in package-lock.json"),
+            format!(
+                "Dependency `{pkg_name}` resolves from unexpected host `{host}` (`{}`) instead of the official npm registry.",
+                truncate_snippet(trimmed, 140)
+            ),
+        )
+    };
+
+    out.push(Finding {
+        rule_id: "supply-chain/lockfile-unexpected-registry".to_string(),
+        check: CheckKind::SupplyChain,
+        severity,
+        urgency: Vec::new(),
+        title,
+        message,
+        path: rel_path.to_string(),
+        line: find_line_containing(content, trimmed),
+        column: None,
+        remediation: Some(format!(
+            "Verify whether `{pkg_name}` was intentionally sourced from `{host}`; otherwise regenerate `package-lock.json` against `https://registry.npmjs.org`."
+        )),
+        details: Some(json!({
+            "ecosystem": "npm",
+            "package": pkg_name,
+            "host": host,
+            "resolved": trimmed,
+        })),
+    });
+}
+
+fn npm_name_from_package_key(key: &str) -> String {
+    key.rsplit("node_modules/")
+        .next()
+        .filter(|s| !s.is_empty())
+        .unwrap_or(key)
+        .to_string()
+}
+
+fn scan_cargo_toml(rel_path: &str, content: &str, out: &mut Vec<Finding>) {
+    let Ok(root) = toml::from_str::<toml::Value>(content) else {
+        return;
+    };
+    let Some(table) = root.as_table() else {
+        return;
+    };
+
+    for section in ["dependencies", "dev-dependencies", "build-dependencies"] {
+        if let Some(deps) = table.get(section).and_then(toml::Value::as_table) {
+            scan_cargo_dep_table(rel_path, content, deps, out);
+        }
+    }
+
+    if let Some(ws_deps) = table
+        .get("workspace")
+        .and_then(toml::Value::as_table)
+        .and_then(|ws| ws.get("dependencies"))
+        .and_then(toml::Value::as_table)
+    {
+        scan_cargo_dep_table(rel_path, content, ws_deps, out);
+    }
+
+    if let Some(targets) = table.get("target").and_then(toml::Value::as_table) {
+        for target_val in targets.values() {
+            if let Some(target_tbl) = target_val.as_table() {
+                for section in ["dependencies", "dev-dependencies", "build-dependencies"] {
+                    if let Some(deps) = target_tbl.get(section).and_then(toml::Value::as_table) {
+                        scan_cargo_dep_table(rel_path, content, deps, out);
+                    }
+                }
+            }
+        }
+    }
+
+    if let Some(patches) = table.get("patch").and_then(toml::Value::as_table) {
+        for (source_key, patch_val) in patches {
+            if is_insecure_cargo_source_url(source_key) {
+                push_cargo_insecure_finding(rel_path, content, source_key, source_key, out);
+            }
+            if let Some(deps) = patch_val.as_table() {
+                scan_cargo_dep_table(rel_path, content, deps, out);
+            }
+        }
+    }
+}
+
+fn scan_cargo_dep_table(
+    rel_path: &str,
+    content: &str,
+    deps: &toml::map::Map<String, toml::Value>,
+    out: &mut Vec<Finding>,
+) {
+    for (name, spec) in deps {
+        let Some(tbl) = spec.as_table() else {
+            continue;
+        };
+        if let Some(git_url) = tbl.get("git").and_then(toml::Value::as_str)
+            && is_insecure_cargo_source_url(git_url)
+        {
+            push_cargo_insecure_finding(rel_path, content, name, git_url, out);
+        }
+    }
+}
+
+fn scan_cargo_lock(rel_path: &str, content: &str, out: &mut Vec<Finding>) {
+    let Ok(root) = toml::from_str::<toml::Value>(content) else {
+        return;
+    };
+    let Some(packages) = root.get("package").and_then(toml::Value::as_array) else {
+        return;
+    };
+
+    for pkg in packages {
+        let Some(tbl) = pkg.as_table() else {
+            continue;
+        };
+        let name = tbl
+            .get("name")
+            .and_then(toml::Value::as_str)
+            .unwrap_or("<unknown>");
+        let Some(source) = tbl.get("source").and_then(toml::Value::as_str) else {
+            continue;
+        };
+        if is_insecure_cargo_source_url(source) {
+            push_cargo_insecure_finding(rel_path, content, name, source, out);
+        }
+    }
+}
+
+fn push_cargo_insecure_finding(
+    rel_path: &str,
+    content: &str,
+    pkg_name: &str,
+    source: &str,
+    out: &mut Vec<Finding>,
+) {
+    out.push(Finding {
+        rule_id: "supply-chain/cargo-insecure-source".to_string(),
+        check: CheckKind::SupplyChain,
+        severity: Severity::High,
+        urgency: Vec::new(),
+        title: format!("Insecure plaintext Cargo dependency source for `{pkg_name}`"),
+        message: format!(
+            "Cargo dependency `{pkg_name}` uses unencrypted source `{}` instead of `https://` or `crates.io`.",
+            truncate_snippet(source, 140)
+        ),
+        path: rel_path.to_string(),
+        line: find_line_containing(content, source),
+        column: None,
+        remediation: Some(format!(
+            "Switch `{pkg_name}` to an `https://` URL (or a versioned `crates.io` release) to prevent MITM tampering."
+        )),
+        details: Some(json!({
+            "ecosystem": "crates.io",
+            "package": pkg_name,
+            "source": source,
+        })),
+    });
+}
+
+fn is_insecure_cargo_source_url(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    let stripped = trimmed
+        .strip_prefix("git+")
+        .or_else(|| trimmed.strip_prefix("registry+"))
+        .or_else(|| trimmed.strip_prefix("sparse+"))
+        .unwrap_or(trimmed);
+    let lower = stripped.to_ascii_lowercase();
+    if !(lower.starts_with("http://") || lower.starts_with("git://")) {
+        return false;
+    }
+    extract_url_host(stripped)
+        .map(|h| !is_localhost_host(&h))
+        .unwrap_or(true)
+}
+
+fn is_insecure_http_url(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if !trimmed.to_ascii_lowercase().starts_with("http://") {
+        return false;
+    }
+    extract_url_host(trimmed)
+        .map(|h| !is_localhost_host(&h))
+        .unwrap_or(true)
+}
+
+fn extract_url_host(url: &str) -> Option<String> {
+    let after_scheme = url.split_once("://")?.1;
+    let authority = after_scheme
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or("")
+        .trim();
+    if authority.is_empty() {
+        return None;
+    }
+    let host_port = authority.rsplit('@').next().unwrap_or(authority);
+    let host = if let Some(rest) = host_port.strip_prefix('[') {
+        rest.split(']').next().unwrap_or(rest)
+    } else {
+        host_port.split(':').next().unwrap_or(host_port)
+    };
+    let lower = host.trim().to_ascii_lowercase();
+    if lower.is_empty() { None } else { Some(lower) }
+}
+
+fn is_localhost_host(host: &str) -> bool {
+    matches!(host, "localhost" | "127.0.0.1" | "::1") || host.ends_with(".localhost")
+}
+
 fn collect_task_command_text(task: &Value) -> String {
     let mut parts: Vec<String> = Vec::new();
     for key in ["command", "args"] {
@@ -681,5 +1113,131 @@ from setuptools import setup, find_packages
 setup(name="demo", version="1.0.0", packages=find_packages())
 "#;
         assert!(scan_content("setup.py", benign_setup_py).is_empty());
+    }
+
+    #[test]
+    fn detects_python_extra_index_url_and_plaintext_index_without_false_positives() {
+        let reqs = "\
+# --extra-index-url https://commented-out.example/simple
+--index-url https://pypi.org/simple
+--extra-index-url https://internal.corp.example/simple
+--extra-index-url=http://evil.test/simple
+-i http://insecure.example/simple
+requests==2.32.3
+";
+        let findings = scan_content("requirements.txt", reqs);
+        assert_eq!(findings.len(), 3, "findings: {findings:?}");
+        assert!(findings.iter().any(|f| {
+            f.rule_id == "supply-chain/python-extra-index-url"
+                && f.severity == Severity::High
+                && f.line == Some(3)
+        }));
+        assert!(findings.iter().any(|f| {
+            f.rule_id == "supply-chain/python-extra-index-url"
+                && f.severity == Severity::Critical
+                && f.line == Some(4)
+        }));
+        assert!(findings.iter().any(|f| {
+            f.rule_id == "supply-chain/python-extra-index-url"
+                && f.severity == Severity::Critical
+                && f.line == Some(5)
+        }));
+
+        let benign = "\
+--index-url https://pypi.org/simple
+--index-url http://127.0.0.1:8080/simple
+requests==2.32.3
+";
+        assert!(scan_content("requirements/prod.txt", benign).is_empty());
+    }
+
+    #[test]
+    fn detects_package_lock_unexpected_registry_and_plaintext_urls() {
+        let lock = r#"{
+  "name": "demo",
+  "lockfileVersion": 3,
+  "packages": {
+    "": { "name": "demo", "version": "1.0.0" },
+    "node_modules/lodash": {
+      "version": "4.17.21",
+      "resolved": "https://registry.npmjs.org/lodash/-/lodash-4.17.21.tgz"
+    },
+    "node_modules/yarn-ok": {
+      "version": "1.0.0",
+      "resolved": "https://registry.yarnpkg.com/yarn-ok/-/yarn-ok-1.0.0.tgz"
+    },
+    "node_modules/local-pkg": {
+      "resolved": "packages/local-pkg",
+      "link": true
+    },
+    "node_modules/sneaky-pkg": {
+      "version": "1.0.0",
+      "resolved": "https://evil.test/tarballs/sneaky-pkg-1.0.0.tgz"
+    },
+    "node_modules/plaintext-pkg": {
+      "version": "1.0.0",
+      "resolved": "http://registry.npmjs.org/plaintext-pkg/-/plaintext-pkg-1.0.0.tgz"
+    }
+  }
+}"#;
+        let findings = scan_content("package-lock.json", lock);
+        assert_eq!(findings.len(), 2, "findings: {findings:?}");
+        assert!(findings.iter().any(|f| {
+            f.rule_id == "supply-chain/lockfile-unexpected-registry"
+                && f.severity == Severity::High
+                && f.details.as_ref().unwrap()["package"] == "sneaky-pkg"
+                && f.details.as_ref().unwrap()["host"] == "evil.test"
+        }));
+        assert!(findings.iter().any(|f| {
+            f.rule_id == "supply-chain/lockfile-unexpected-registry"
+                && f.severity == Severity::Critical
+                && f.details.as_ref().unwrap()["package"] == "plaintext-pkg"
+        }));
+    }
+
+    #[test]
+    fn detects_cargo_insecure_sources_in_toml_and_lock() {
+        let cargo_toml = r#"
+[package]
+name = "demo"
+version = "0.1.0"
+
+[dependencies]
+serde = "1.0"
+good-git = { git = "https://github.com/example/good-git.git" }
+bad-http = { git = "http://evil.test/repo.git" }
+bad-proto = { git = "git://evil.test/repo.git" }
+local-http = { git = "http://localhost:8080/repo.git" }
+"#;
+        let toml_findings = scan_content("Cargo.toml", cargo_toml);
+        assert_eq!(toml_findings.len(), 2, "findings: {toml_findings:?}");
+        assert!(toml_findings.iter().all(|f| {
+            f.rule_id == "supply-chain/cargo-insecure-source" && f.severity == Severity::High
+        }));
+
+        let cargo_lock = r#"
+version = 3
+
+[[package]]
+name = "serde"
+version = "1.0.210"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+
+[[package]]
+name = "tampered-dep"
+version = "0.1.0"
+source = "git+http://evil.test/tampered.git#abcdef1234"
+"#;
+        let lock_findings = scan_content("Cargo.lock", cargo_lock);
+        assert_eq!(lock_findings.len(), 1);
+        assert_eq!(
+            lock_findings[0].rule_id,
+            "supply-chain/cargo-insecure-source"
+        );
+        assert_eq!(lock_findings[0].severity, Severity::High);
+        assert_eq!(
+            lock_findings[0].details.as_ref().unwrap()["package"],
+            "tampered-dep"
+        );
     }
 }

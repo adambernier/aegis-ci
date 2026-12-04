@@ -32,7 +32,7 @@ AI lowers the cost of attacking open-source repositories in two distinct ways:
 | **AI Agent Config & MCP Hygiene** | Offline | Instruction overrides (`Critical`), hidden HTML-comment directives (`Critical`), zero-click Markdown/HTML image data exfiltration (`Critical`), piped/base64 shell & credential exfiltration (`Critical`), risky Claude permission bypasses (`High`), and unsafe MCP definitions (raw shell wrappers, unpinned `npx`/`uvx`/`pnpx`/`bunx`/`pipx` runners, overly broad `/` / `~` / `~/.ssh` mounts, insecure/tunnel URLs, hardcoded secrets) across `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `SKILL.md`, `.cursor/`, `.windsurf/`, `.clinerules`, `.claude/`, `.codex/`, `.gemini/`, `.github/agents/`, and `.mcp.json`. |
 | **PR & Issue Metadata Guard (`event`)** | Offline | Prompt-injection overrides, hidden HTML/Markdown review-hijack comments, zero-click Markdown image exfiltration, credential/base64 exfiltration, and hidden Unicode payloads across GitHub PR titles/bodies/branch names, issues, reviews, comments, discussions, or `--stdin`. |
 | **GitHub Actions Workflow Security** | Offline | Script injection (`${{ github.event.* }}` / `${{ github.head_ref }}` in `run:` or `actions/github-script`, `Critical`), `pull_request_target` PR-head checkouts ("Pwn Request", `Critical`), `permissions: write-all` or high-risk write scopes on untrusted triggers (`High`), and unpinned action refs (`Medium`/`High`). |
-| **Build-Hook & Repo-Open RCE Guard** | Offline (diff-aware) | Risky install/build hooks in `package.json` (`preinstall`/`install`/`postinstall`/`prepare`), Rust `build.rs`, and Python `setup.py`, plus `.vscode/tasks.json` (`"runOn": "folderOpen"`) and `.devcontainer/devcontainer.json` lifecycle payloads (`High`/`Critical`). |
+| **Supply-Chain & Registry Guard** | Offline + Diff-Only Online | Risky install/build hooks in `package.json`, Rust `build.rs`, and Python `setup.py`; `.vscode/tasks.json` (`"runOn": "folderOpen"`) and `.devcontainer/devcontainer.json` payloads; lockfile tampering (`--extra-index-url` in `requirements*.txt`, unexpected/HTTP `resolved` hosts in `package-lock.json`, insecure `http://`/`git://` sources in `Cargo.toml`/`Cargo.lock`); plus diff-only npm/PyPI/crates.io package-age checks (`< 14 days`, `Medium`) to catch AI slopsquatting before `MAL-*` advisories exist. |
 | **Recent & Exploited CVE / Malware Audit** | Online (skippable via `--offline`) | Known vulnerabilities and active supply-chain malware across Rust, JS/TS, Python, Go, and GitHub Actions workflows via OSV (`querybatch` + `/v1/vulns/{id}` hydration), elevating OpenSSF Malicious Packages (`MAL-*` -> **`MALWARE`**, `Critical`), **CISA KEV** (`KEV`, `Critical`), **FIRST EPSS** (`EPSS`, `High+` at `>= 50%` probability), and **`RECENT`** 1-day urgency tags (`High+`) plus earliest fixed versions. |
 
 ### Supported Ecosystems & Configs
@@ -89,7 +89,7 @@ aegis-ci scan [PATH] \
   --show-suppressed
 
 # Scan only newly introduced threats and newly added dependencies in a git diff
-aegis-ci diff origin/main...HEAD --policy-from-base
+aegis-ci diff origin/main...HEAD --policy-from-base --new-package-days 14
 aegis-ci diff --staged                     # pre-commit hook mode
 aegis-ci diff                              # working tree + untracked files vs HEAD
 
@@ -109,6 +109,7 @@ version = 1
 fail_on = "high"
 recent_days = 30
 epss_threshold = 0.50
+new_package_days = 14
 exclude = ["tests/fixtures/adversarial"]
 
 [rules]
@@ -198,4 +199,4 @@ jobs:
 
 ## Roadmap
 
-See [PLAN.md](./PLAN.md) for the upcoming Tier 2+ roadmap (FIRST EPSS exploitation-probability enrichment, diff-aware `build.rs`/`postinstall`/`setup.py` supply-chain checks, and offline OSV advisory bundles).
+See [PLAN.md](./PLAN.md) for the full architecture and roadmap (including deferred offline OSV advisory bundles for air-gapped CI).
