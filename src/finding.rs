@@ -61,6 +61,7 @@ pub enum CheckKind {
     Unicode,
     AiConfig,
     Cve,
+    Event,
 }
 
 impl CheckKind {
@@ -69,6 +70,7 @@ impl CheckKind {
             Self::Unicode => "unicode",
             Self::AiConfig => "ai_config",
             Self::Cve => "cve",
+            Self::Event => "event",
         }
     }
 }

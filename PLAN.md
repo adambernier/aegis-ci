@@ -77,6 +77,7 @@ aegis-ci/
 │       ├── mod.rs
 │       ├── unicode.rs
 │       ├── ai_config.rs
+│       ├── event.rs         # GitHub PR/issue/comment metadata & stdin scanner
 │       └── cve.rs
 └── tests/
     └── fixtures/            # Benign & adversarial unit/integration test fixtures
@@ -140,8 +141,8 @@ Ordered to remove day-1 adoption friction on existing repositories first, then e
    - Declarative repo policy supporting `exclude` path prefixes, default `fail_on` / `recent_days` / `timeout` / `offline` / `strict_network`, per-rule severity overrides (`low`/`medium`/`high`/`critical`/`off`), and **expiring suppressions** (`id` matching `rule_id` and CVE/OSV aliases, `path`, `package`, `ecosystem`, `reason`, `expires = "YYYY-MM-DD"`), with SARIF 2.1.0 `suppressions`, KEV suppression warnings, and expired-entry resurfacing.
 2. **Git Diff-Only Mode (`aegis-ci diff <base>..<head>`)** *(Tier 1 — PR UX Unlock)*
    - Flags only **newly introduced** Unicode payloads, AI-config injections, unpinned actions, and newly added vulnerable dependencies on `pull_request`—eliminating day-1 backlog noise while the daily scheduled `aegis-ci scan` continues auditing the full repo for new 1-day CVEs and KEVs.
-3. **PR & Issue Metadata Scanning** *(Tier 1 — Unique AI-Era Defense)*
-   - Scans GitHub PR titles, bodies, and comments (via `$GITHUB_EVENT_PATH` in `action.yml` or CLI `--event-json` / `--stdin`) using the existing `unicode` and `ai_config` detectors to catch prompt injections and hidden Tag-block payloads targeting AI review/triage bots.
+3. **[x] PR & Issue Metadata Scanning (`aegis-ci event`)** *(Tier 1 — Unique AI-Era Defense — Implemented)*
+   - Scans GitHub PR titles/bodies/branch names, issues, reviews, comments, and discussions (via `$GITHUB_EVENT_PATH`, `--event-json`, or `--stdin`) using `unicode` and prose-calibrated `event/*` prompt-injection & hidden HTML/Markdown comment detectors, wired automatically into `action.yml` (`scan-event: auto`, `scan-repo: auto`) with step-summary reporting.
 4. **FIRST EPSS Enrichment** *(Tier 2 — Threat-Prioritization Depth)*
    - Batch-queries `api.first.org/data/v1/epss` for matched CVE IDs to surface exploitation-probability urgency (`EPSS`, e.g. `>= 50%`), bridging the gap between `RECENT` (disclosure age) and `KEV` (confirmed in-the-wild exploitation).
 5. **Diff-Aware Supply-Chain & Build-Hook Checks** *(Tier 2 — Built on `diff`)*

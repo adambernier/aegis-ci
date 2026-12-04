@@ -1,6 +1,7 @@
 use std::env;
 use std::fs;
-use std::path::PathBuf;
+use std::io::{self, Read};
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
@@ -8,6 +9,7 @@ use aegis_ci::checks::cve::{
     CveConfig, DEFAULT_CISA_KEV_URL, DEFAULT_OSV_BASE_URL, KevCatalog, audit_components,
     build_http_client, fetch_cisa_kev,
 };
+use aegis_ci::checks::event::{load_event_json, scan_github_event, scan_text};
 use aegis_ci::checks::run_offline_checks;
 use aegis_ci::finding::{OutputFormat, ScanReport, Severity};
 use aegis_ci::inventory::{extract_inventory, has_inventory_files};
@@ -37,6 +39,8 @@ struct Cli {
 enum Command {
     /// Scan a repository or file for AI-era threats and recent/exploited CVEs
     Scan(ScanArgs),
+    /// Scan GitHub PR/issue/comment event metadata or stdin for prompt injections and hidden Unicode
+    Event(EventArgs),
 }
 
 #[derive(Debug, Args)]
@@ -94,11 +98,59 @@ struct ScanArgs {
     show_suppressed: bool,
 }
 
+#[derive(Debug, Args)]
+struct EventArgs {
+    /// Path to a GitHub Actions event JSON payload (defaults to $GITHUB_EVENT_PATH)
+    #[arg(long, conflicts_with = "stdin")]
+    event_json: Option<PathBuf>,
+
+    /// GitHub event name (e.g., pull_request, issues, issue_comment; defaults to $GITHUB_EVENT_NAME)
+    #[arg(long)]
+    event_name: Option<String>,
+
+    /// Read untrusted text from stdin instead of a GitHub event JSON file
+    #[arg(long, conflicts_with = "event_json")]
+    stdin: bool,
+
+    /// Virtual path label used for findings when --stdin is set
+    #[arg(long, default_value = "stdin")]
+    label: String,
+
+    /// Output report format
+    #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
+    format: OutputFormat,
+
+    /// Write formatted report to a file instead of stdout
+    #[arg(short, long)]
+    output: Option<PathBuf>,
+
+    /// Minimum severity level that causes a non-zero exit code (default: high, or .aegis.toml)
+    #[arg(long, value_enum)]
+    fail_on: Option<Severity>,
+
+    /// Path to a policy configuration file (defaults to ./.aegis.toml if present)
+    #[arg(long, conflicts_with = "no_config")]
+    config: Option<PathBuf>,
+
+    /// Ignore any .aegis.toml policy configuration file
+    #[arg(long)]
+    no_config: bool,
+
+    /// Ignore [[suppress]] entries from policy configuration
+    #[arg(long)]
+    no_suppressions: bool,
+
+    /// Print details of suppressed findings in text output
+    #[arg(long)]
+    show_suppressed: bool,
+}
+
 #[tokio::main]
 async fn main() -> ExitCode {
     let cli = Cli::parse();
     match cli.command {
         Command::Scan(args) => run_scan(args).await,
+        Command::Event(args) => run_event(args),
     }
 }
 
@@ -238,19 +290,128 @@ async fn run_scan(args: ScanArgs) -> ExitCode {
 
     report.sort_findings();
 
+    if let Err(code) = emit_report(
+        &report,
+        args.format,
+        args.show_suppressed,
+        args.output.as_deref(),
+    ) {
+        return code;
+    }
+
+    if strict_network && network_errors > 0 {
+        ExitCode::from(EXIT_ERROR)
+    } else if report.exceeds_threshold(fail_on) {
+        ExitCode::from(EXIT_FINDINGS)
+    } else {
+        ExitCode::from(EXIT_OK)
+    }
+}
+
+fn run_event(args: EventArgs) -> ExitCode {
+    let loaded_policy = match load_policy(Path::new("."), args.config.as_deref(), args.no_config) {
+        Ok(loaded) => loaded,
+        Err(err) => {
+            eprintln!("aegis-ci error: {err}");
+            return ExitCode::from(EXIT_ERROR);
+        }
+    };
+    let policy = loaded_policy
+        .as_ref()
+        .map(|(_, p)| p.clone())
+        .unwrap_or_default();
+
+    let fail_on = args
+        .fail_on
+        .or(policy.scan.fail_on)
+        .unwrap_or(DEFAULT_FAIL_ON);
+
+    let mut report = if args.stdin {
+        let mut buf = String::new();
+        if let Err(err) = io::stdin().read_to_string(&mut buf) {
+            eprintln!("aegis-ci error: failed to read stdin: {err}");
+            return ExitCode::from(EXIT_ERROR);
+        }
+        let mut r = ScanReport::new(args.label.clone(), 1);
+        r.findings = scan_text(&args.label, &buf);
+        r
+    } else {
+        let event_path = match args.event_json.or_else(|| {
+            env::var("GITHUB_EVENT_PATH")
+                .ok()
+                .filter(|v| !v.trim().is_empty())
+                .map(PathBuf::from)
+        }) {
+            Some(p) => p,
+            None => {
+                eprintln!(
+                    "aegis-ci error: no event JSON provided (pass --event-json <PATH>, set $GITHUB_EVENT_PATH, or use --stdin)"
+                );
+                return ExitCode::from(EXIT_ERROR);
+            }
+        };
+
+        let payload = match load_event_json(&event_path) {
+            Ok(v) => v,
+            Err(err) => {
+                eprintln!("aegis-ci error: {err}");
+                return ExitCode::from(EXIT_ERROR);
+            }
+        };
+
+        let event_name = args.event_name.or_else(|| {
+            env::var("GITHUB_EVENT_NAME")
+                .ok()
+                .filter(|v| !v.trim().is_empty())
+        });
+
+        let (fields_scanned, findings) = scan_github_event(&payload, event_name.as_deref());
+        let mut r = ScanReport::new(event_path.display().to_string(), fields_scanned);
+        r.findings = findings;
+        r
+    };
+
+    if loaded_policy.is_some() {
+        apply_policy_to_report(&policy, &mut report, !args.no_suppressions);
+    }
+
+    report.sort_findings();
+
+    if let Err(code) = emit_report(
+        &report,
+        args.format,
+        args.show_suppressed,
+        args.output.as_deref(),
+    ) {
+        return code;
+    }
+
+    if report.exceeds_threshold(fail_on) {
+        ExitCode::from(EXIT_FINDINGS)
+    } else {
+        ExitCode::from(EXIT_OK)
+    }
+}
+
+fn emit_report(
+    report: &ScanReport,
+    format: OutputFormat,
+    show_suppressed: bool,
+    output: Option<&Path>,
+) -> Result<(), ExitCode> {
     for warning in &report.warnings {
         eprintln!("aegis-ci warning: {warning}");
     }
 
-    let rendered = match report.render_with_options(args.format, args.show_suppressed) {
+    let rendered = match report.render_with_options(format, show_suppressed) {
         Ok(text) => text,
         Err(err) => {
             eprintln!("aegis-ci error: failed to render report: {err}");
-            return ExitCode::from(EXIT_ERROR);
+            return Err(ExitCode::from(EXIT_ERROR));
         }
     };
 
-    if let Some(output_path) = &args.output {
+    if let Some(output_path) = output {
         if let Some(parent) = output_path.parent()
             && !parent.as_os_str().is_empty()
             && let Err(err) = fs::create_dir_all(parent)
@@ -259,14 +420,14 @@ async fn run_scan(args: ScanArgs) -> ExitCode {
                 "aegis-ci error: failed to create output directory {}: {err}",
                 parent.display()
             );
-            return ExitCode::from(EXIT_ERROR);
+            return Err(ExitCode::from(EXIT_ERROR));
         }
         if let Err(err) = fs::write(output_path, &rendered) {
             eprintln!(
                 "aegis-ci error: failed to write output file {}: {err}",
                 output_path.display()
             );
-            return ExitCode::from(EXIT_ERROR);
+            return Err(ExitCode::from(EXIT_ERROR));
         }
         if report.suppressed.is_empty() {
             eprintln!(
@@ -288,13 +449,7 @@ async fn run_scan(args: ScanArgs) -> ExitCode {
         print!("{rendered}");
     }
 
-    if strict_network && network_errors > 0 {
-        ExitCode::from(EXIT_ERROR)
-    } else if report.exceeds_threshold(fail_on) {
-        ExitCode::from(EXIT_FINDINGS)
-    } else {
-        ExitCode::from(EXIT_OK)
-    }
+    Ok(())
 }
 
 fn apply_policy_to_report(policy: &Policy, report: &mut ScanReport, apply_suppressions: bool) {

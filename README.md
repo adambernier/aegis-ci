@@ -29,6 +29,7 @@ AI lowers the cost of attacking open-source repositories in two distinct ways:
 | --- | --- | --- |
 | **Hidden Unicode & Steganography** | Offline | BiDi overrides (`High`), suspicious zero-width/format chars (`Medium`), variation-selector stego (`Critical`), and decoded Unicode Tag-block ASCII payloads (`Critical`). |
 | **AI Agent Config & MCP Hygiene** | Offline | Instruction overrides (`Critical`), hidden HTML-comment directives (`Critical`), piped/base64 shell & credential exfiltration (`Critical`), risky Claude permission bypasses (`High`), and unsafe MCP definitions (raw shell wrappers, unpinned `npx`/`uvx`/`pnpx`/`bunx`/`pipx` runners, insecure/tunnel URLs, hardcoded secrets). |
+| **PR & Issue Metadata Guard (`event`)** | Offline | Prompt-injection overrides, hidden HTML/Markdown review-hijack comments, credential/base64 exfiltration, and hidden Unicode payloads across GitHub PR titles/bodies/branch names, issues, reviews, comments, discussions, or `--stdin`. |
 | **Recent & Exploited CVE Audit** | Online (skippable via `--offline`) | Known vulnerabilities across Rust, JS/TS, Python, Go, and GitHub Actions workflows via OSV (`querybatch` + `/v1/vulns/{id}` hydration), enriched with **CISA KEV** (`KEV`, `Critical`) and **`RECENT`** 1-day urgency tags (`High+`) plus earliest fixed versions. |
 
 ### Supported Ecosystems & Configs
@@ -65,6 +66,10 @@ aegis-ci scan [PATH] \
   --no-config \
   --no-suppressions \
   --show-suppressed
+
+# Scan GitHub PR/issue/comment metadata (defaults to $GITHUB_EVENT_PATH) or stdin
+aegis-ci event --event-json "$GITHUB_EVENT_PATH" --event-name pull_request
+echo "PR body text" | aegis-ci event --stdin --label "pr#42/body"
 ```
 
 ### Policy Configuration (`.aegis.toml`)
@@ -102,7 +107,7 @@ Suppressed findings are excluded from exit-code gating, remain auditable in JSON
 
 ## GitHub Actions Usage
 
-`action.yml` is a fast **composite action** that downloads a prebuilt static release binary (falling back to `cargo build --release` when `version: source` or pre-release) and uploads SARIF before enforcing the exit code so findings always appear in the GitHub Security tab. When `fail-on`, `recent-days`, or `timeout` inputs are omitted, `action.yml` defers to `.aegis.toml` (falling back to built-in defaults).
+`action.yml` is a fast **composite action** that downloads a prebuilt static release binary (falling back to `cargo build --release` when `version: source` or pre-release) and uploads SARIF before enforcing the exit code so findings always appear in the GitHub Security tab. When `fail-on`, `recent-days`, or `timeout` inputs are omitted, `action.yml` defers to `.aegis.toml` (falling back to built-in defaults). By default (`scan-event: auto`, `scan-repo: auto`), `action.yml` also scans PR/issue/review/comment metadata from `$GITHUB_EVENT_PATH` and skips repo checkout scanning on `issues`/`issue_comment`/`discussion` events.
 
 ```yaml
 name: aegis-ci

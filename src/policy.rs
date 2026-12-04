@@ -28,6 +28,9 @@ const KNOWN_STATIC_RULES: &[&str] = &[
     "ai-config/unsafe-agent-permissions",
     "actions/unpinned-tag",
     "actions/unpinned-branch",
+    "event/instruction-override",
+    "event/hidden-comment-directive",
+    "event/shell-exfiltration",
 ];
 
 #[derive(Debug, Error)]

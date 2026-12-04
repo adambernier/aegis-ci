@@ -61,6 +61,14 @@ inputs:
     description: "Generate SARIF and upload results to the GitHub Security tab"
     required: false
     default: "true"
+  scan-repo:
+    description: "Run repository file & CVE scan (auto|true|false; auto skips repo scan on issues/issue_comment/discussion events)"
+    required: false
+    default: "auto"
+  scan-event:
+    description: "Scan GitHub PR/issue/review/comment metadata from $GITHUB_EVENT_PATH (auto|true|false)"
+    required: false
+    default: "auto"
   version:
     description: "Release tag to download (e.g., v0.1.0, latest) or 'source' to build via cargo"
     required: false
@@ -68,8 +76,11 @@ inputs:
 
 outputs:
   exit-code:
-    description: "Exit code returned by aegis-ci (0 = pass, 1 = findings >= fail-on, 2 = error)"
+    description: "Exit code returned by aegis-ci scan (0 = pass or skipped, 1 = findings >= fail-on, 2 = error)"
     value: ${{ steps.scan.outputs.exit-code }}
+  event-exit-code:
+    description: "Exit code returned by aegis-ci event (0 = pass or skipped, 1 = findings >= fail-on, 2 = error)"
+    value: ${{ steps.event.outputs.exit-code }}
   sarif-file:
     description: "Path to the generated SARIF file (if upload-sarif is true)"
     value: ${{ steps.scan.outputs.sarif-file }}
@@ -138,6 +149,7 @@ runs:
       shell: bash
       env:
         AEGIS_BIN: ${{ steps.install.outputs.bin }}
+        SCAN_REPO: ${{ inputs.scan-repo }}
         SCAN_PATH: ${{ inputs.path }}
         FAIL_ON: ${{ inputs.fail-on }}
         RECENT_DAYS: ${{ inputs.recent-days }}
@@ -152,8 +164,36 @@ runs:
         FORMAT: ${{ inputs.format }}
         SARIF_FILE: ${{ inputs.sarif-file }}
         UPLOAD_SARIF: ${{ inputs.upload-sarif }}
+        EVENT_NAME: ${{ github.event_name }}
       run: |
         set -uo pipefail
+
+        should_scan_repo=false
+        case "${SCAN_REPO}" in
+          true) should_scan_repo=true ;;
+          false) should_scan_repo=false ;;
+          auto|"")
+            case "${EVENT_NAME}" in
+              issues|issue_comment|discussion|discussion_comment)
+                should_scan_repo=false
+                ;;
+              *)
+                should_scan_repo=true
+                ;;
+            esac
+            ;;
+          *)
+            echo "::error::Invalid scan-repo value '${SCAN_REPO}' (expected auto, true, or false)."
+            echo "exit-code=2" >> "${GITHUB_OUTPUT}"
+            exit 0
+            ;;
+        esac
+
+        if [[ "${should_scan_repo}" != "true" ]]; then
+          echo "Skipping repository scan for event '${EVENT_NAME}' (scan-repo=${SCAN_REPO})."
+          echo "exit-code=0" >> "${GITHUB_OUTPUT}"
+          exit 0
+        fi
 
         args=(
           scan "${SCAN_PATH}"
@@ -211,6 +251,87 @@ runs:
 
         echo "exit-code=${rc}" >> "${GITHUB_OUTPUT}"
 
+    - name: Run aegis-ci event metadata scan
+      id: event
+      shell: bash
+      env:
+        AEGIS_BIN: ${{ steps.install.outputs.bin }}
+        SCAN_EVENT: ${{ inputs.scan-event }}
+        FAIL_ON: ${{ inputs.fail-on }}
+        CONFIG: ${{ inputs.config }}
+        NO_CONFIG: ${{ inputs.no-config }}
+        NO_SUPPRESSIONS: ${{ inputs.no-suppressions }}
+        SHOW_SUPPRESSED: ${{ inputs.show-suppressed }}
+        EVENT_NAME: ${{ github.event_name }}
+      run: |
+        set -uo pipefail
+
+        should_scan_event=false
+        case "${SCAN_EVENT}" in
+          true) should_scan_event=true ;;
+          false) should_scan_event=false ;;
+          auto|"")
+            case "${EVENT_NAME}" in
+              pull_request|pull_request_target|issues|issue_comment|pull_request_review|pull_request_review_comment|discussion|discussion_comment)
+                if [[ -n "${GITHUB_EVENT_PATH:-}" && -f "${GITHUB_EVENT_PATH}" ]]; then
+                  should_scan_event=true
+                fi
+                ;;
+            esac
+            ;;
+          *)
+            echo "::error::Invalid scan-event value '${SCAN_EVENT}' (expected auto, true, or false)."
+            echo "exit-code=2" >> "${GITHUB_OUTPUT}"
+            exit 0
+            ;;
+        esac
+
+        if [[ "${should_scan_event}" != "true" ]]; then
+          echo "exit-code=0" >> "${GITHUB_OUTPUT}"
+          exit 0
+        fi
+
+        args=(
+          event
+          --format text
+        )
+
+        if [[ -n "${FAIL_ON}" ]]; then
+          args+=(--fail-on "${FAIL_ON}")
+        fi
+        if [[ -n "${CONFIG}" ]]; then
+          args+=(--config "${CONFIG}")
+        fi
+        if [[ "${NO_CONFIG}" == "true" ]]; then
+          args+=(--no-config)
+        fi
+        if [[ "${NO_SUPPRESSIONS}" == "true" ]]; then
+          args+=(--no-suppressions)
+        fi
+        if [[ "${SHOW_SUPPRESSED}" == "true" ]]; then
+          args+=(--show-suppressed)
+        fi
+
+        report_file="${RUNNER_TEMP}/aegis-ci-event.txt"
+        set +e
+        "${AEGIS_BIN}" "${args[@]}" > "${report_file}"
+        rc=$?
+        set -e
+
+        cat "${report_file}"
+
+        if [[ "${rc}" -ne 0 && -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+          {
+            echo "### aegis-ci PR/Issue Metadata Findings (\`${EVENT_NAME}\`)"
+            echo ""
+            echo '```text'
+            cat "${report_file}"
+            echo '```'
+          } >> "${GITHUB_STEP_SUMMARY}"
+        fi
+
+        echo "exit-code=${rc}" >> "${GITHUB_OUTPUT}"
+
     - name: Upload SARIF to GitHub Security tab
       if: inputs.upload-sarif == 'true' && hashFiles(inputs.sarif-file) != ''
       uses: github/codeql-action/upload-sarif@v4
@@ -221,5 +342,11 @@ runs:
       shell: bash
       env:
         SCAN_EXIT_CODE: ${{ steps.scan.outputs.exit-code }}
+        EVENT_EXIT_CODE: ${{ steps.event.outputs.exit-code }}
       run: |
-        exit "${SCAN_EXIT_CODE}"
+        if [[ "${SCAN_EXIT_CODE}" -eq 2 || "${EVENT_EXIT_CODE}" -eq 2 ]]; then
+          exit 2
+        elif [[ "${SCAN_EXIT_CODE}" -eq 1 || "${EVENT_EXIT_CODE}" -eq 1 ]]; then
+          exit 1
+        fi
+        exit 0

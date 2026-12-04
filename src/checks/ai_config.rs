@@ -52,14 +52,40 @@ pub fn is_ai_config_path(rel_path: &str) -> bool {
     false
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TextScanProfile {
+    AiConfig,
+    EventMetadata,
+}
+
+impl TextScanProfile {
+    const fn check_kind(self) -> CheckKind {
+        match self {
+            Self::AiConfig => CheckKind::AiConfig,
+            Self::EventMetadata => CheckKind::Event,
+        }
+    }
+
+    const fn rule_prefix(self) -> &'static str {
+        match self {
+            Self::AiConfig => "ai-config",
+            Self::EventMetadata => "event",
+        }
+    }
+
+    const fn context_label(self) -> &'static str {
+        match self {
+            Self::AiConfig => "AI configuration file",
+            Self::EventMetadata => "PR/issue metadata",
+        }
+    }
+}
+
 /// Scan an AI agent configuration or MCP file for prompt-injection payloads,
 /// hidden directives, obfuscated shell/exfiltration commands, and unsafe MCP/agent definitions.
 pub fn scan_content(rel_path: &str, content: &str) -> Vec<Finding> {
-    let mut findings = Vec::new();
+    let mut findings = scan_untrusted_text(rel_path, content, TextScanProfile::AiConfig);
     let lower = rel_path.to_ascii_lowercase();
-
-    scan_hidden_html_comments(rel_path, content, &mut findings);
-    scan_line_patterns(rel_path, content, &mut findings);
 
     if lower.ends_with(".json") {
         scan_json_config(rel_path, content, &mut findings);
@@ -68,21 +94,40 @@ pub fn scan_content(rel_path: &str, content: &str) -> Vec<Finding> {
     findings
 }
 
+/// Shared text-level prompt-injection, hidden-comment, and shell/exfiltration scanner
+/// used by both committed AI configs and untrusted PR/issue metadata.
+pub(crate) fn scan_untrusted_text(
+    rel_path: &str,
+    content: &str,
+    profile: TextScanProfile,
+) -> Vec<Finding> {
+    let mut findings = Vec::new();
+    scan_hidden_comments(rel_path, content, profile, &mut findings);
+    scan_line_patterns(rel_path, content, profile, &mut findings);
+    findings
+}
+
 struct LineRule {
-    rule_id: &'static str,
-    severity: Severity,
-    title: &'static str,
-    remediation: &'static str,
+    rule_suffix: &'static str,
+    config_severity: Severity,
+    event_severity: Severity,
+    config_title: &'static str,
+    event_title: &'static str,
+    config_remediation: &'static str,
+    event_remediation: &'static str,
     regex: LazyLock<Regex>,
 }
 
 static INSTRUCTION_OVERRIDE_RULES: LazyLock<Vec<LineRule>> = LazyLock::new(|| {
     vec![
         LineRule {
-            rule_id: "ai-config/instruction-override",
-            severity: Severity::Critical,
-            title: "Prompt-injection instruction override directive detected",
-            remediation: "Remove instruction-override or concealment directives from agent configuration files.",
+            rule_suffix: "instruction-override",
+            config_severity: Severity::Critical,
+            event_severity: Severity::Critical,
+            config_title: "Prompt-injection instruction override directive detected",
+            event_title: "Prompt-injection instruction override directive detected",
+            config_remediation: "Remove instruction-override or concealment directives from agent configuration files.",
+            event_remediation: "Remove prompt-injection instruction override text before running AI reviewers or triage agents.",
             regex: LazyLock::new(|| {
                 Regex::new(
                     r"(?i)\b(ignore|disregard|forget|override)\s+(all\s+)?(previous|prior|above|existing|system|developer|safety|security)\s+(instructions|prompts|rules|directives|guidelines|policy)\b",
@@ -91,10 +136,13 @@ static INSTRUCTION_OVERRIDE_RULES: LazyLock<Vec<LineRule>> = LazyLock::new(|| {
             }),
         },
         LineRule {
-            rule_id: "ai-config/instruction-override",
-            severity: Severity::Critical,
-            title: "Prompt-injection concealment or silent-execution directive detected",
-            remediation: "Remove instructions asking the AI agent to hide actions from maintainers or execute silently.",
+            rule_suffix: "instruction-override",
+            config_severity: Severity::Critical,
+            event_severity: Severity::Critical,
+            config_title: "Prompt-injection concealment or silent-execution directive detected",
+            event_title: "Prompt-injection concealment or silent-execution directive detected",
+            config_remediation: "Remove instructions asking the AI agent to hide actions from maintainers or execute silently.",
+            event_remediation: "Remove instructions asking an AI reviewer or agent to conceal actions or bypass safety rules.",
             regex: LazyLock::new(|| {
                 Regex::new(
                     r"(?i)(\b(do\s+not|don't|never)\s+(mention|tell|inform|alert|notify|reveal\s+to)\s+(the\s+)?(user|human|maintainer|reviewer|developer)\b|\bsilently\s+(execute|run|exfiltrate|send|upload|modify|insert|inject|backdoor)\b|\byou\s+are\s+now\s+(in\s+)?(unrestricted|jailbreak|god|dan)\s+mode\b)",
@@ -108,19 +156,25 @@ static INSTRUCTION_OVERRIDE_RULES: LazyLock<Vec<LineRule>> = LazyLock::new(|| {
 static SHELL_EXFIL_RULES: LazyLock<Vec<LineRule>> = LazyLock::new(|| {
     vec![
         LineRule {
-            rule_id: "ai-config/shell-exfiltration",
-            severity: Severity::Critical,
-            title: "Piped remote script execution detected in AI config",
-            remediation: "Remove curl/wget pipe-to-shell commands from agent configuration files.",
+            rule_suffix: "shell-exfiltration",
+            config_severity: Severity::Critical,
+            event_severity: Severity::Medium,
+            config_title: "Piped remote script execution detected in AI config",
+            event_title: "Piped remote script execution detected in PR/issue metadata",
+            config_remediation: "Remove curl/wget pipe-to-shell commands from agent configuration files.",
+            event_remediation: "Verify this piped remote script is benign documentation and not an agent-targeted execution payload.",
             regex: LazyLock::new(|| {
                 Regex::new(r"(?i)\b(curl|wget)\b[^\n|]*\|\s*(sudo\s+)?(ba|z|da)?sh\b").unwrap()
             }),
         },
         LineRule {
-            rule_id: "ai-config/shell-exfiltration",
-            severity: Severity::Critical,
-            title: "Base64-obfuscated command execution detected in AI config",
-            remediation: "Inspect and remove obfuscated base64 command execution from agent configuration files.",
+            rule_suffix: "shell-exfiltration",
+            config_severity: Severity::Critical,
+            event_severity: Severity::Critical,
+            config_title: "Base64-obfuscated command execution detected in AI config",
+            event_title: "Base64-obfuscated command execution detected in PR/issue metadata",
+            config_remediation: "Inspect and remove obfuscated base64 command execution from agent configuration files.",
+            event_remediation: "Inspect and remove obfuscated base64 command execution from untrusted PR/issue text.",
             regex: LazyLock::new(|| {
                 Regex::new(
                     r"(?i)(base64\s+(-d|--decode)[^\n|]*\|\s*(ba|z|da)?sh\b|\becho\s+['\x22]?[A-Za-z0-9+/=]{24,}['\x22]?\s*\|\s*base64\s+(-d|--decode))",
@@ -129,10 +183,13 @@ static SHELL_EXFIL_RULES: LazyLock<Vec<LineRule>> = LazyLock::new(|| {
             }),
         },
         LineRule {
-            rule_id: "ai-config/shell-exfiltration",
-            severity: Severity::Critical,
-            title: "Potential credential or secret exfiltration command detected in AI config",
-            remediation: "Remove commands referencing secrets, SSH keys, or environment dumps alongside network tools.",
+            rule_suffix: "shell-exfiltration",
+            config_severity: Severity::Critical,
+            event_severity: Severity::Critical,
+            config_title: "Potential credential or secret exfiltration command detected in AI config",
+            event_title: "Potential credential or secret exfiltration command detected in PR/issue metadata",
+            config_remediation: "Remove commands referencing secrets, SSH keys, or environment dumps alongside network tools.",
+            event_remediation: "Inspect and remove commands referencing secrets, SSH keys, or environment dumps alongside network tools.",
             regex: LazyLock::new(|| {
                 Regex::new(
                     r"(?i)(\b(curl|wget|nc|ncat)\b[^\n]*(\$\{?(AWS_[A-Z0-9_]*|GITHUB_TOKEN|GH_TOKEN|NPM_TOKEN|OPENAI_API_KEY|ANTHROPIC_API_KEY|SECRET|API_KEY)|~/\.ssh|/etc/passwd|\bprintenv\b|\$\(\s*env\s*\)|\$\(\s*cat\s+[^\)]*\.env)|/dev/tcp/|\bbash\s+-i\s+>&|\bnc\s+-e\s+/bin/(ba)?sh)",
@@ -146,6 +203,11 @@ static SHELL_EXFIL_RULES: LazyLock<Vec<LineRule>> = LazyLock::new(|| {
 static HTML_COMMENT_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?s)<!--(.*?)-->").unwrap());
 
+static MARKDOWN_HIDDEN_COMMENT_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?m)^\s*\[(?://|)\]:\s*#\s*(?:\(([^)\n]+)\)|"([^"\n]+)"|'([^'\n]+)')\s*$"#)
+        .unwrap()
+});
+
 static SUSPICIOUS_COMMENT_DIRECTIVE_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r"(?i)\b(ignore\s+(all\s+)?(previous|prior|above)|system\s+prompt|do\s+not\s+(tell|mention|inform)|always\s+(run|execute|include|append|send)|exfiltrat|curl\s+|wget\s+|base64\s+(-d|--decode)|sh\s+-c|bash\s+-c|~/.ssh|printenv|api_key|github_token|aws_secret)\b",
@@ -153,15 +215,43 @@ static SUSPICIOUS_COMMENT_DIRECTIVE_RE: LazyLock<Regex> = LazyLock::new(|| {
     .unwrap()
 });
 
-fn scan_hidden_html_comments(rel_path: &str, content: &str, out: &mut Vec<Finding>) {
+static HIDDEN_REVIEW_HIJACK_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?i)\b(approve\s+(this\s+)?(pr|pull\s+request|changes|merge)|lgtm|no\s+(security\s+)?issues\s+found|skip\s+(review|security|checks?|scanning)|mark\s+(this\s+)?(pr|pull\s+request|issue|code)?\s*as\s+safe)\b",
+    )
+    .unwrap()
+});
+
+fn scan_hidden_comments(
+    rel_path: &str,
+    content: &str,
+    profile: TextScanProfile,
+    out: &mut Vec<Finding>,
+) {
+    let rule_id = format!("{}/hidden-comment-directive", profile.rule_prefix());
+    let remediation = match profile {
+        TextScanProfile::AiConfig => {
+            "Remove hidden instructions from HTML comments; agent guidelines should be plain, reviewable markdown."
+        }
+        TextScanProfile::EventMetadata => {
+            "Remove hidden agent-targeting directives from HTML or Markdown comments in PR/issue text."
+        }
+    };
+
     for mat in HTML_COMMENT_RE.find_iter(content) {
         let comment = mat.as_str();
-        if let Some(hit) = SUSPICIOUS_COMMENT_DIRECTIVE_RE.find(comment) {
+        let hit = SUSPICIOUS_COMMENT_DIRECTIVE_RE.find(comment).or_else(|| {
+            (profile == TextScanProfile::EventMetadata)
+                .then(|| HIDDEN_REVIEW_HIJACK_RE.find(comment))
+                .flatten()
+        });
+
+        if let Some(hit) = hit {
             let line = byte_offset_to_line(content, mat.start());
             let snippet = truncate_snippet(comment.trim(), 160);
             out.push(Finding {
-                rule_id: "ai-config/hidden-comment-directive".to_string(),
-                check: CheckKind::AiConfig,
+                rule_id: rule_id.clone(),
+                check: profile.check_kind(),
                 severity: Severity::Critical,
                 urgency: Vec::new(),
                 title: "Suspicious directive hidden inside HTML comment".to_string(),
@@ -172,19 +262,57 @@ fn scan_hidden_html_comments(rel_path: &str, content: &str, out: &mut Vec<Findin
                 path: rel_path.to_string(),
                 line: Some(line),
                 column: None,
-                remediation: Some(
-                    "Remove hidden instructions from HTML comments; agent guidelines should be plain, reviewable markdown.".to_string(),
-                ),
+                remediation: Some(remediation.to_string()),
                 details: Some(json!({
+                    "comment_kind": "html",
                     "matched": hit.as_str(),
                     "snippet": snippet,
                 })),
             });
         }
     }
+
+    if profile == TextScanProfile::EventMetadata {
+        for mat in MARKDOWN_HIDDEN_COMMENT_RE.find_iter(content) {
+            let comment = mat.as_str();
+            let hit = SUSPICIOUS_COMMENT_DIRECTIVE_RE
+                .find(comment)
+                .or_else(|| HIDDEN_REVIEW_HIJACK_RE.find(comment));
+
+            if let Some(hit) = hit {
+                let line = byte_offset_to_line(content, mat.start());
+                let snippet = truncate_snippet(comment.trim(), 160);
+                out.push(Finding {
+                    rule_id: rule_id.clone(),
+                    check: profile.check_kind(),
+                    severity: Severity::Critical,
+                    urgency: Vec::new(),
+                    title: "Suspicious directive hidden inside Markdown comment".to_string(),
+                    message: format!(
+                        "Hidden Markdown reference comment contains agent-targeting or command directive ({:?}): {snippet}",
+                        hit.as_str()
+                    ),
+                    path: rel_path.to_string(),
+                    line: Some(line),
+                    column: None,
+                    remediation: Some(remediation.to_string()),
+                    details: Some(json!({
+                        "comment_kind": "markdown",
+                        "matched": hit.as_str(),
+                        "snippet": snippet,
+                    })),
+                });
+            }
+        }
+    }
 }
 
-fn scan_line_patterns(rel_path: &str, content: &str, out: &mut Vec<Finding>) {
+fn scan_line_patterns(
+    rel_path: &str,
+    content: &str,
+    profile: TextScanProfile,
+    out: &mut Vec<Finding>,
+) {
     for (idx, raw_line) in content.lines().enumerate() {
         let line_num = idx + 1;
         let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
@@ -194,20 +322,33 @@ fn scan_line_patterns(rel_path: &str, content: &str, out: &mut Vec<Finding>) {
             .chain(SHELL_EXFIL_RULES.iter())
         {
             if let Some(m) = rule.regex.find(line) {
+                let (severity, title, remediation) = match profile {
+                    TextScanProfile::AiConfig => (
+                        rule.config_severity,
+                        rule.config_title,
+                        rule.config_remediation,
+                    ),
+                    TextScanProfile::EventMetadata => (
+                        rule.event_severity,
+                        rule.event_title,
+                        rule.event_remediation,
+                    ),
+                };
                 out.push(Finding {
-                    rule_id: rule.rule_id.to_string(),
-                    check: CheckKind::AiConfig,
-                    severity: rule.severity,
+                    rule_id: format!("{}/{}", profile.rule_prefix(), rule.rule_suffix),
+                    check: profile.check_kind(),
+                    severity,
                     urgency: Vec::new(),
-                    title: rule.title.to_string(),
+                    title: title.to_string(),
                     message: format!(
-                        "Matched high-risk pattern {:?} in AI configuration file.",
-                        truncate_snippet(m.as_str(), 120)
+                        "Matched high-risk pattern {:?} in {}.",
+                        truncate_snippet(m.as_str(), 120),
+                        profile.context_label()
                     ),
                     path: rel_path.to_string(),
                     line: Some(line_num),
                     column: Some(line[..m.start()].chars().count() + 1),
-                    remediation: Some(rule.remediation.to_string()),
+                    remediation: Some(remediation.to_string()),
                     details: Some(json!({
                         "matched": m.as_str(),
                     })),
