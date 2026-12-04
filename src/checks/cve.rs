@@ -534,8 +534,8 @@ fn build_merged_cve_finding(
     now: DateTime<Utc>,
     recent_days: u64,
 ) -> Finding {
-    // Pick the best primary advisory ID: highest base severity first, then non-empty summary,
-    // then deterministic preference (GHSA -> RUSTSEC/PYSEC/GO -> lexicographical).
+    // Pick the best primary advisory ID: MAL-* malware advisories first, then highest base
+    // severity, then non-empty summary, then deterministic preference (MAL -> GHSA -> ecosystem -> CVE).
     let primary_id = cluster_ids
         .iter()
         .max_by(|a, b| {
@@ -549,7 +549,9 @@ fn build_merged_cve_finding(
             let has_sum_b = db
                 .and_then(|d| d.summary.as_deref())
                 .is_some_and(|s| !s.trim().is_empty());
-            sa.cmp(&sb)
+            is_malware_advisory_id(a)
+                .cmp(&is_malware_advisory_id(b))
+                .then_with(|| sa.cmp(&sb))
                 .then_with(|| has_sum_a.cmp(&has_sum_b))
                 .then_with(|| advisory_source_rank(a).cmp(&advisory_source_rank(b)))
                 .then_with(|| b.cmp(a))
@@ -569,8 +571,12 @@ fn build_merged_cve_finding(
     let mut earliest_published: Option<DateTime<Utc>> = None;
     let mut all_informational = true;
     let mut informational_kind: Option<&'static str> = None;
+    let mut is_malware = false;
 
     for id in cluster_ids {
+        if is_malware_advisory_id(id) {
+            is_malware = true;
+        }
         if id.to_ascii_uppercase().starts_with("CVE-") {
             cve_ids.insert(id.to_ascii_uppercase());
         }
@@ -580,6 +586,9 @@ fn build_merged_cve_finding(
         if let Some(detail) = hydrated.get(id) {
             for alias in &detail.aliases {
                 all_aliases.insert(alias.clone());
+                if is_malware_advisory_id(alias) {
+                    is_malware = true;
+                }
                 let upper = alias.to_ascii_uppercase();
                 if upper.starts_with("CVE-") {
                     cve_ids.insert(upper);
@@ -612,6 +621,10 @@ fn build_merged_cve_finding(
         }
     }
 
+    if is_malware {
+        all_informational = false;
+    }
+
     let cve_vec: Vec<String> = cve_ids.into_iter().collect();
     let aliases_vec: Vec<String> = all_aliases.into_iter().collect();
     let kev_entry = cve_vec.iter().find_map(|cve| kev.get(cve));
@@ -623,6 +636,9 @@ fn build_merged_cve_finding(
         });
 
     let mut urgency = Vec::new();
+    if is_malware {
+        urgency.push(Urgency::Malware);
+    }
     if kev_entry.is_some() {
         urgency.push(Urgency::Kev);
     }
@@ -635,7 +651,7 @@ fn build_merged_cve_finding(
     } else {
         max_base_severity.unwrap_or(Severity::Medium)
     };
-    if kev_entry.is_some() {
+    if is_malware || kev_entry.is_some() {
         severity = Severity::Critical;
     } else if is_recent && severity < Severity::High {
         severity = Severity::High;
@@ -656,6 +672,11 @@ fn build_merged_cve_finding(
     };
 
     let primary_detail = hydrated.get(primary_id);
+    let default_summary = if is_malware {
+        "Confirmed malicious package reported by OpenSSF Malicious Packages (OSV)"
+    } else {
+        "Known vulnerability reported by OSV"
+    };
     let summary = primary_detail
         .and_then(|d| d.summary.as_deref().or(d.details.as_deref()))
         .or_else(|| {
@@ -667,7 +688,7 @@ fn build_merged_cve_finding(
         })
         .map(|s| s.lines().next().unwrap_or(s).trim())
         .filter(|s| !s.is_empty())
-        .unwrap_or("Known vulnerability reported by OSV");
+        .unwrap_or(default_summary);
 
     let mut message = format!(
         "{} ({}) version {} is affected by {}: {}",
@@ -677,6 +698,9 @@ fn build_merged_cve_finding(
         display_id,
         summary
     );
+    if is_malware {
+        message.push_str(" [Confirmed malicious package — OpenSSF Malicious Packages]");
+    }
     if let Some(kev_meta) = kev_entry {
         message.push_str(&format!(
             " [Actively exploited — listed in CISA KEV{}]",
@@ -688,7 +712,19 @@ fn build_merged_cve_finding(
         ));
     }
 
-    let remediation = if let Some(target_ver) = recommended_fixed {
+    let remediation = if is_malware {
+        if let Some(target_ver) = recommended_fixed {
+            Some(format!(
+                "Remove malicious version {}@{} immediately (or upgrade to verified clean version {}+), audit affected environments, and rotate exposed credentials.",
+                comp.name, comp.version, target_ver
+            ))
+        } else {
+            Some(format!(
+                "Remove {}@{} immediately, audit affected developer/CI environments, and rotate any potentially exposed credentials (https://osv.dev/vulnerability/{primary_id}).",
+                comp.name, comp.version
+            ))
+        }
+    } else if let Some(target_ver) = recommended_fixed {
         Some(format!(
             "Upgrade {} from {} to {} (or later).",
             comp.name, comp.version, target_ver
@@ -699,7 +735,9 @@ fn build_merged_cve_finding(
         ))
     };
 
-    let title = if all_informational {
+    let title = if is_malware {
+        format!("Malicious package {}@{}", comp.name, comp.version)
+    } else if all_informational {
         match informational_kind {
             Some("unmaintained") => {
                 format!("Unmaintained dependency {}@{}", comp.name, comp.version)
@@ -733,14 +771,21 @@ fn build_merged_cve_finding(
             "fixed_versions": fixed_versions,
             "recommended_fixed": recommended_fixed,
             "informational": all_informational,
+            "malicious_package": is_malware,
             "cisa_kev": kev_entry.is_some(),
             "kev_ransomware_use": kev_entry.and_then(|k| k.known_ransomware_campaign_use.as_deref()),
         })),
     }
 }
 
+fn is_malware_advisory_id(id: &str) -> bool {
+    id.len() >= 4 && id[..4].eq_ignore_ascii_case("MAL-")
+}
+
 fn advisory_source_rank(id: &str) -> u8 {
-    if id.starts_with("GHSA-") {
+    if is_malware_advisory_id(id) {
+        4
+    } else if id.starts_with("GHSA-") {
         3
     } else if id.starts_with("RUSTSEC-") || id.starts_with("GO-") || id.starts_with("PYSEC-") {
         2

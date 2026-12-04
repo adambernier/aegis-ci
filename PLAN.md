@@ -144,10 +144,14 @@ Ordered to remove day-1 adoption friction on existing repositories first, then e
    - Flags only **newly introduced** Unicode payloads, AI-config injections, unpinned actions (per-file multiset diff), and **newly added/upgraded** vulnerable dependencies (semantic component set-diff) across `base...head`, `base..head`, `--staged`, and working tree—with `--policy-from-base` anti-tampering support and automatic PR diff mode (`scan-mode: auto`) + shallow-clone handling in `action.yml`.
 3. **[x] PR & Issue Metadata Scanning (`aegis-ci event`)** *(Tier 1 — Unique AI-Era Defense — Implemented)*
    - Scans GitHub PR titles/bodies/branch names, issues, reviews, comments, and discussions (via `$GITHUB_EVENT_PATH`, `--event-json`, or `--stdin`) using `unicode` and prose-calibrated `event/*` prompt-injection & hidden HTML/Markdown comment detectors, wired automatically into `action.yml` (`scan-event: auto`, `scan-repo: auto`) with step-summary reporting.
-4. **FIRST EPSS Enrichment** *(Tier 2 — Threat-Prioritization Depth)*
+4. **[x] OSV `MAL-*` Malware Advisory Elevation** *(Implemented — Supply-Chain Malware)*
+   - Elevates OpenSSF Malicious Packages advisories (`MAL-*` in OSV, which often lack CVSS scores or `CVE-*` aliases) to **`Critical`** severity with an explicit **`MALWARE`** urgency tag, top-priority sorting, malware-specific title/remediation ("remove immediately and rotate credentials"), and warning on suppression.
+5. **GitHub Actions Script Injection & `pull_request_target` ("Pwn Request") Checks** *(Next — Offline CI/CD Intrusion Defense)*
+   - Extends `.github/workflows/*.{yml,yaml}` static analysis to catch untrusted `${{ github.event.* }}` / `${{ github.head_ref }}` interpolation inside `run:` shell blocks, dangerous `pull_request_target` workflows checking out PR head refs/SHAs, and over-privileged `permissions: write-all` / missing `permissions` blocks.
+6. **Diff-Aware Build-Hook & Repo-Open RCE Checks** *(Tier 2 — Built on `diff`)*
+   - Alerts on risky additions/edits to `build.rs`, `package.json` `preinstall`/`install`/`postinstall`, `setup.py`, `.vscode/tasks.json` (`"runOn": "folderOpen"`), and `.devcontainer/devcontainer.json` (`postCreateCommand` / `initializeCommand`) invoking network/shell/exfiltration commands, plus optional package-age checks to catch AI slopsquatting.
+7. **FIRST EPSS Enrichment** *(Tier 2 — Threat-Prioritization Depth)*
    - Batch-queries `api.first.org/data/v1/epss` for matched CVE IDs to surface exploitation-probability urgency (`EPSS`, e.g. `>= 50%`), bridging the gap between `RECENT` (disclosure age) and `KEV` (confirmed in-the-wild exploitation).
-5. **Diff-Aware Supply-Chain & Build-Hook Checks** *(Tier 2 — Built on `diff`)*
-   - Alerts on risky additions/edits to `build.rs`, `package.json` `postinstall`/`preinstall`, and `setup.py` (network/shell execution in build hooks), plus optional package-age checks to catch AI slopsquatting.
 
 ### Phase 3+ / Deferred
 - **Offline OSV Cache (`aegis-ci db update`):** Local cached advisory bundles for air-gapped CI environments (deferred separately from EPSS until needed).

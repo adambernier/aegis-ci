@@ -161,6 +161,7 @@ impl SuppressionRule {
         upper.starts_with("CVE/")
             || upper.starts_with("CVE-")
             || upper.starts_with("GHSA-")
+            || upper.starts_with("MAL-")
             || upper.starts_with("RUSTSEC-")
             || upper.starts_with("PYSEC-")
             || upper.starts_with("GO-")
@@ -345,6 +346,14 @@ impl Policy {
                     .iter()
                     .find(|rule| rule.matches(&finding))
             {
+                if finding.urgency.contains(&Urgency::Malware) {
+                    outcome.warnings.push(format!(
+                        "suppressing MALWARE finding {} at {} — reason: {}",
+                        finding.rule_id,
+                        finding.path,
+                        matched.reason.trim()
+                    ));
+                }
                 if finding.urgency.contains(&Urgency::Kev) {
                     outcome.warnings.push(format!(
                         "suppressing CISA KEV finding {} at {} — reason: {}",
@@ -765,5 +774,49 @@ reason = "Example config"
         assert_eq!(outcome.suppressed[0].finding.path, "examples/mcp/.mcp.json");
         assert_eq!(outcome.active.len(), 1);
         assert_eq!(outcome.active[0].path, "examples/mcp2/.mcp.json");
+    }
+
+    #[test]
+    fn warns_when_suppressing_malware_finding_and_missing_expiry() {
+        let raw = r#"
+[[suppress]]
+id = "MAL-2026-9001"
+reason = "Confirmed false positive after manual audit"
+"#;
+        let policy = Policy::from_str(raw, Path::new(".aegis.toml")).unwrap();
+        let finding = Finding {
+            rule_id: "cve/MAL-2026-9001".to_string(),
+            check: CheckKind::Cve,
+            severity: Severity::Critical,
+            urgency: vec![Urgency::Malware],
+            title: "Malicious package evil-pkg@1.0.0".to_string(),
+            message: "confirmed malware".to_string(),
+            path: "package-lock.json".to_string(),
+            line: Some(12),
+            column: None,
+            remediation: None,
+            details: Some(json!({
+                "id": "MAL-2026-9001",
+                "package": "evil-pkg",
+                "ecosystem": "npm",
+                "malicious_package": true,
+            })),
+        };
+
+        let outcome = policy.apply_with_date(vec![finding], date(2026, 12, 4), true);
+        assert!(outcome.active.is_empty());
+        assert_eq!(outcome.suppressed.len(), 1);
+        assert!(
+            outcome
+                .warnings
+                .iter()
+                .any(|w| w.contains("has no expiration date"))
+        );
+        assert!(
+            outcome
+                .warnings
+                .iter()
+                .any(|w| w.contains("suppressing MALWARE finding cve/MAL-2026-9001"))
+        );
     }
 }

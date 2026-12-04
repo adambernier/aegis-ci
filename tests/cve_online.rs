@@ -498,3 +498,140 @@ expires = "2099-12-31"
         "cve/GHSA-kev-7777"
     );
 }
+
+#[tokio::test]
+async fn elevates_osv_mal_advisories_to_critical_with_malware_urgency() {
+    let base_url = spawn_mock_server(Arc::new(|method, path| match (method, path) {
+        ("GET", "/kev.json") => (200, json!({ "vulnerabilities": [] }).to_string()),
+        ("POST", "/v1/querybatch") => (
+            200,
+            json!({
+                "results": [
+                    { "vulns": [{ "id": "MAL-2026-1001" }] },
+                    { "vulns": [{ "id": "GHSA-hijack-2002" }, { "id": "MAL-2026-2002" }] }
+                ]
+            })
+            .to_string(),
+        ),
+        ("GET", "/v1/vulns/MAL-2026-1001") => (
+            200,
+            json!({
+                "id": "MAL-2026-1001",
+                "summary": "Malicious code in slopsquat-pkg (npm)",
+                "published": "2025-06-01T00:00:00Z"
+            })
+            .to_string(),
+        ),
+        ("GET", "/v1/vulns/MAL-2026-2002") => (
+            200,
+            json!({
+                "id": "MAL-2026-2002",
+                "summary": "Compromised release of hijacked-lib",
+                "aliases": ["GHSA-hijack-2002"],
+                "published": "2025-06-01T00:00:00Z",
+                "affected": [{
+                    "package": { "ecosystem": "PyPI", "name": "hijacked-lib" },
+                    "ranges": [{
+                        "events": [{ "introduced": "0" }, { "fixed": "2.0.1" }]
+                    }]
+                }]
+            })
+            .to_string(),
+        ),
+        ("GET", "/v1/vulns/GHSA-hijack-2002") => (
+            200,
+            json!({
+                "id": "GHSA-hijack-2002",
+                "summary": "Mirror GHSA for hijacked-lib",
+                "aliases": ["MAL-2026-2002"],
+                "published": "2025-06-01T00:00:00Z",
+                "database_specific": { "severity": "HIGH" }
+            })
+            .to_string(),
+        ),
+        _ => (404, "{}".to_string()),
+    }))
+    .await;
+
+    let components = vec![
+        Component {
+            ecosystem: Ecosystem::Npm,
+            name: "slopsquat-pkg".to_string(),
+            version: "0.1.0".to_string(),
+            commit: None,
+            path: "package-lock.json".to_string(),
+            line: Some(42),
+        },
+        Component {
+            ecosystem: Ecosystem::PyPi,
+            name: "hijacked-lib".to_string(),
+            version: "2.0.0".to_string(),
+            commit: None,
+            path: "requirements.txt".to_string(),
+            line: Some(3),
+        },
+    ];
+
+    let cfg = CveConfig {
+        osv_base_url: base_url.clone(),
+        cisa_kev_url: format!("{base_url}/kev.json"),
+        recent_days: 30,
+        timeout: Duration::from_secs(5),
+        max_hydration_concurrency: 4,
+    };
+
+    let res = run_cve_scan(&components, &cfg).await;
+    assert_eq!(res.network_errors, 0, "warnings: {:?}", res.warnings);
+    assert_eq!(res.findings.len(), 2);
+
+    // 1. Pure MAL-* advisory without CVSS or CVE alias -> Critical + MALWARE urgency + remove/rotate guidance
+    let pure_mal = res
+        .findings
+        .iter()
+        .find(|f| f.path == "package-lock.json")
+        .expect("pure malware finding");
+    assert_eq!(pure_mal.rule_id, "cve/MAL-2026-1001");
+    assert_eq!(pure_mal.severity, Severity::Critical);
+    assert_eq!(pure_mal.urgency, vec![Urgency::Malware]);
+    assert_eq!(pure_mal.title, "Malicious package slopsquat-pkg@0.1.0");
+    assert!(
+        pure_mal
+            .remediation
+            .as_deref()
+            .unwrap()
+            .contains("Remove slopsquat-pkg@0.1.0 immediately")
+    );
+    assert!(
+        pure_mal
+            .remediation
+            .as_deref()
+            .unwrap()
+            .contains("rotate any potentially exposed credentials")
+    );
+    assert_eq!(
+        pure_mal.details.as_ref().unwrap()["malicious_package"],
+        json!(true)
+    );
+
+    // 2. Cluster containing MAL-* + GHSA-* prefers MAL-* as canonical primary ID,
+    //    elevates to Critical + MALWARE, and still surfaces clean fixed version 2.0.1
+    let hijacked = res
+        .findings
+        .iter()
+        .find(|f| f.path == "requirements.txt")
+        .expect("hijacked finding");
+    assert_eq!(hijacked.rule_id, "cve/MAL-2026-2002");
+    assert_eq!(hijacked.severity, Severity::Critical);
+    assert_eq!(hijacked.urgency, vec![Urgency::Malware]);
+    assert!(
+        hijacked
+            .remediation
+            .as_deref()
+            .unwrap()
+            .contains("verified clean version 2.0.1+")
+    );
+    assert_eq!(
+        hijacked.details.as_ref().unwrap()["related_ids"],
+        json!(["GHSA-hijack-2002"])
+    );
+}

@@ -78,6 +78,7 @@ impl CheckKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "UPPERCASE")]
 pub enum Urgency {
+    Malware,
     Kev,
     Recent,
 }
@@ -85,6 +86,7 @@ pub enum Urgency {
 impl Urgency {
     pub const fn label(self) -> &'static str {
         match self {
+            Self::Malware => "MALWARE",
             Self::Kev => "KEV",
             Self::Recent => "RECENT",
         }
@@ -162,6 +164,10 @@ pub struct ScanReport {
 fn cmp_findings(a: &Finding, b: &Finding) -> std::cmp::Ordering {
     b.severity
         .cmp(&a.severity)
+        .then_with(|| {
+            b.has_urgency(Urgency::Malware)
+                .cmp(&a.has_urgency(Urgency::Malware))
+        })
         .then_with(|| {
             b.has_urgency(Urgency::Kev)
                 .cmp(&a.has_urgency(Urgency::Kev))
@@ -482,6 +488,13 @@ mod tests {
             Some(5),
         ));
         report.findings.push(sample_finding(
+            "cve/MAL-2026-0001",
+            Severity::Critical,
+            vec![Urgency::Malware],
+            "requirements.txt",
+            Some(2),
+        ));
+        report.findings.push(sample_finding(
             "unicode/bidi",
             Severity::High,
             vec![],
@@ -499,6 +512,7 @@ mod tests {
         assert_eq!(
             keys,
             vec![
+                ("cve/MAL-2026-0001", Severity::Critical, "requirements.txt"),
                 ("cve/osv", Severity::Critical, "package-lock.json"),
                 ("cve/osv", Severity::Critical, "Cargo.lock"),
                 ("unicode/bidi", Severity::High, "a.rs"),
