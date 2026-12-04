@@ -44,13 +44,29 @@ AI lowers the cost of attacking open-source repositories in two distinct ways:
 
 ---
 
-## Quick Start (Local CLI)
+## Quick Start (Local CLI & `pre-commit`)
 
-Build from source (requires Rust 1.85+ / 2024 edition):
+Install via Cargo (requires Rust 1.85+ / 2024 edition) or build from source:
 
 ```bash
+# Install from source via Cargo
+cargo install --git https://github.com/adambernier/aegis-ci
+
+# Or build locally
 cargo build --release
 ./target/release/aegis-ci scan /path/to/repo
+```
+
+### `pre-commit` Hook
+
+Add `aegis-ci` to `.pre-commit-config.yaml` to block newly staged Unicode steganography, prompt injections, workflow script injections, and risky build hooks locally:
+
+```yaml
+repos:
+  - repo: https://github.com/adambernier/aegis-ci
+    rev: v0.4.0
+    hooks:
+      - id: aegis-ci-diff # Fast offline staged diff (use aegis-ci-diff-online for OSV/KEV/EPSS)
 ```
 
 ### CLI Options
@@ -59,6 +75,7 @@ cargo build --release
 aegis-ci scan [PATH] \
   --format text|json|sarif \
   --output aegis-ci.sarif \
+  --summary-file "$GITHUB_STEP_SUMMARY" \
   --fail-on high \
   --recent-days 30 \
   --epss-threshold 0.50 \
@@ -117,7 +134,7 @@ Suppressed findings are excluded from exit-code gating, remain auditable in JSON
 
 ## GitHub Actions Usage
 
-`action.yml` is a fast **composite action** that downloads the matching prebuilt static release binary (verifying its SHA-256 checksum, and falling back to `cargo build --release` when `version: source` or pre-release) and uploads SARIF before enforcing the exit code so findings always appear in the GitHub Security tab.
+`action.yml` is a fast **composite action** that downloads the matching prebuilt static release binary (verifying its SHA-256 checksum, and falling back to `cargo build --release` when `version: source` or pre-release), appends a Markdown findings table to `$GITHUB_STEP_SUMMARY` (`step-summary: true`, so fork PRs see findings even without `security-events: write`), and uploads SARIF before enforcing the exit code so findings always appear in the GitHub Security tab.
 
 By default (`scan-mode: auto`, `scan-event: auto`, `scan-repo: auto`):
 - On **`pull_request`**: runs **diff-only mode** (`aegis-ci diff --policy-from-base`) with zero legacy backlog noise **and** scans the PR title, body, and branch name for prompt injections / hidden Unicode.

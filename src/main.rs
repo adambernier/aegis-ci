@@ -1,6 +1,6 @@
 use std::env;
-use std::fs;
-use std::io::{self, Read};
+use std::fs::{self, OpenOptions};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
@@ -59,6 +59,10 @@ struct ScanArgs {
     /// Write formatted report to a file instead of stdout
     #[arg(short, long)]
     output: Option<PathBuf>,
+
+    /// Append a Markdown findings summary to a file (e.g., $GITHUB_STEP_SUMMARY)
+    #[arg(long)]
+    summary_file: Option<PathBuf>,
 
     /// Minimum severity level that causes a non-zero exit code (default: high, or .aegis.toml)
     #[arg(long, value_enum)]
@@ -126,6 +130,10 @@ struct DiffArgs {
     /// Write formatted report to a file instead of stdout
     #[arg(short, long)]
     output: Option<PathBuf>,
+
+    /// Append a Markdown findings summary to a file (e.g., $GITHUB_STEP_SUMMARY)
+    #[arg(long)]
+    summary_file: Option<PathBuf>,
 
     /// Minimum severity level that causes a non-zero exit code (default: high, or .aegis.toml)
     #[arg(long, value_enum)]
@@ -201,6 +209,10 @@ struct EventArgs {
     /// Write formatted report to a file instead of stdout
     #[arg(short, long)]
     output: Option<PathBuf>,
+
+    /// Append a Markdown findings summary to a file (e.g., $GITHUB_STEP_SUMMARY)
+    #[arg(long)]
+    summary_file: Option<PathBuf>,
 
     /// Minimum severity level that causes a non-zero exit code (default: high, or .aegis.toml)
     #[arg(long, value_enum)]
@@ -384,6 +396,8 @@ async fn run_scan(args: ScanArgs) -> ExitCode {
         args.format,
         args.show_suppressed,
         args.output.as_deref(),
+        args.summary_file.as_deref(),
+        "aegis-ci Repository Scan Summary",
     ) {
         return code;
     }
@@ -526,6 +540,8 @@ async fn run_diff(args: DiffArgs) -> ExitCode {
         args.format,
         args.show_suppressed,
         args.output.as_deref(),
+        args.summary_file.as_deref(),
+        "aegis-ci PR Diff Scan Summary",
     ) {
         return code;
     }
@@ -618,6 +634,8 @@ fn run_event(args: EventArgs) -> ExitCode {
         args.format,
         args.show_suppressed,
         args.output.as_deref(),
+        args.summary_file.as_deref(),
+        "aegis-ci PR/Issue Metadata Scan Summary",
     ) {
         return code;
     }
@@ -634,6 +652,8 @@ fn emit_report(
     format: OutputFormat,
     show_suppressed: bool,
     output: Option<&Path>,
+    summary_file: Option<&Path>,
+    summary_heading: &str,
 ) -> Result<(), ExitCode> {
     for warning in &report.warnings {
         eprintln!("aegis-ci warning: {warning}");
@@ -683,6 +703,33 @@ fn emit_report(
         }
     } else {
         print!("{rendered}");
+    }
+
+    if let Some(summary_path) = summary_file {
+        if let Some(parent) = summary_path.parent()
+            && !parent.as_os_str().is_empty()
+            && let Err(err) = fs::create_dir_all(parent)
+        {
+            eprintln!(
+                "aegis-ci error: failed to create summary directory {}: {err}",
+                parent.display()
+            );
+            return Err(ExitCode::from(EXIT_ERROR));
+        }
+        let mut md = report.render_markdown_summary(summary_heading);
+        md.push('\n');
+        let res = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(summary_path)
+            .and_then(|mut f| f.write_all(md.as_bytes()));
+        if let Err(err) = res {
+            eprintln!(
+                "aegis-ci error: failed to write summary file {}: {err}",
+                summary_path.display()
+            );
+            return Err(ExitCode::from(EXIT_ERROR));
+        }
     }
 
     Ok(())

@@ -1,0 +1,17 @@
+- id: aegis-ci-diff
+  name: aegis-ci (staged diff, offline)
+  description: Fast offline pre-commit guard for hidden Unicode, AI-config prompt injections, workflow script injection/Pwn Requests, and risky build hooks on staged changes
+  entry: aegis-ci diff --staged --offline
+  language: rust
+  pass_filenames: false
+  always_run: true
+  stages: [pre-commit]
+
+- id: aegis-ci-diff-online
+  name: aegis-ci (staged diff, with OSV/KEV/EPSS)
+  description: Pre-commit guard for staged changes including online OSV, CISA KEV, FIRST EPSS, and OpenSSF MAL-* checks on newly added dependencies
+  entry: aegis-ci diff --staged
+  language: rust
+  pass_filenames: false
+  always_run: true
+  stages: [pre-commit]

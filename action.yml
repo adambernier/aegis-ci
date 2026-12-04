@@ -65,6 +65,10 @@ inputs:
     description: "Generate SARIF and upload results to the GitHub Security tab"
     required: false
     default: "true"
+  step-summary:
+    description: "Append a Markdown findings summary table to the GitHub Actions job summary ($GITHUB_STEP_SUMMARY)"
+    required: false
+    default: "true"
   scan-repo:
     description: "Run repository file & CVE scan (auto|true|false; auto skips repo scan on issues/issue_comment/discussion events)"
     required: false
@@ -202,6 +206,7 @@ runs:
         FORMAT: ${{ inputs.format }}
         SARIF_FILE: ${{ inputs.sarif-file }}
         UPLOAD_SARIF: ${{ inputs.upload-sarif }}
+        STEP_SUMMARY: ${{ inputs.step-summary }}
         EVENT_NAME: ${{ github.event_name }}
         PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
       run: |
@@ -333,6 +338,12 @@ runs:
           args+=(--format "${FORMAT}")
         fi
 
+        if [[ "${STEP_SUMMARY}" == "true" && -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+          if "${AEGIS_BIN}" scan --help 2>/dev/null | grep -q -- '--summary-file'; then
+            args+=(--summary-file "${GITHUB_STEP_SUMMARY}")
+          fi
+        fi
+
         set +e
         "${AEGIS_BIN}" "${args[@]}"
         rc=$?
@@ -351,6 +362,7 @@ runs:
         NO_CONFIG: ${{ inputs.no-config }}
         NO_SUPPRESSIONS: ${{ inputs.no-suppressions }}
         SHOW_SUPPRESSED: ${{ inputs.show-suppressed }}
+        STEP_SUMMARY: ${{ inputs.step-summary }}
         EVENT_NAME: ${{ github.event_name }}
       run: |
         set -uo pipefail
@@ -401,6 +413,14 @@ runs:
           args+=(--show-suppressed)
         fi
 
+        native_summary=false
+        if [[ "${STEP_SUMMARY}" == "true" && -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+          if "${AEGIS_BIN}" event --help 2>/dev/null | grep -q -- '--summary-file'; then
+            args+=(--summary-file "${GITHUB_STEP_SUMMARY}")
+            native_summary=true
+          fi
+        fi
+
         report_file="${RUNNER_TEMP}/aegis-ci-event.txt"
         set +e
         "${AEGIS_BIN}" "${args[@]}" > "${report_file}"
@@ -409,7 +429,7 @@ runs:
 
         cat "${report_file}"
 
-        if [[ "${rc}" -ne 0 && -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+        if [[ "${native_summary}" != "true" && "${STEP_SUMMARY}" == "true" && "${rc}" -ne 0 && -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
           {
             echo "### aegis-ci PR/Issue Metadata Findings (\`${EVENT_NAME}\`)"
             echo ""

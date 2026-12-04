@@ -40,9 +40,12 @@ fn scan_sarif_writes_output_file_cleanly() {
     fs::write(target.join("lib.rs"), "pub fn ok() {}\n").unwrap();
 
     let sarif_path = dir.path().join("out/aegis.sarif");
+    let summary_path = dir.path().join("out/summary.md");
     let out = bin()
         .args(["scan", "--format", "sarif", "--output"])
         .arg(&sarif_path)
+        .arg("--summary-file")
+        .arg(&summary_path)
         .arg(&target)
         .output()
         .expect("run");
@@ -57,6 +60,10 @@ fn scan_sarif_writes_output_file_cleanly() {
     let parsed: Value = serde_json::from_str(&sarif_raw).expect("valid sarif json");
     assert_eq!(parsed["version"], "2.1.0");
     assert_eq!(parsed["runs"][0]["tool"]["driver"]["name"], "aegis-ci");
+
+    let summary_raw = fs::read_to_string(&summary_path).expect("summary file written");
+    assert!(summary_raw.contains("### aegis-ci Repository Scan Summary"));
+    assert!(summary_raw.contains("**0 findings**"));
 }
 
 #[test]

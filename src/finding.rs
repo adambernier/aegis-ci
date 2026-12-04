@@ -326,6 +326,80 @@ impl ScanReport {
         Ok(s)
     }
 
+    /// Render a GitHub-Flavored Markdown job summary suitable for `$GITHUB_STEP_SUMMARY`.
+    pub fn render_markdown_summary(&self, heading: &str) -> String {
+        let mut out = String::new();
+        out.push_str(&format!("### {heading}\n\n"));
+
+        if self.findings.is_empty() {
+            if self.suppressed.is_empty() {
+                out.push_str(&format!(
+                    "**0 findings** across {} item(s) scanned.\n",
+                    self.files_scanned
+                ));
+            } else {
+                out.push_str(&format!(
+                    "**0 active findings** ({} suppressed) across {} item(s) scanned.\n",
+                    self.suppressed.len(),
+                    self.files_scanned
+                ));
+            }
+            return out;
+        }
+
+        if self.suppressed.is_empty() {
+            out.push_str(&format!(
+                "**{} finding(s)** across {} item(s) scanned:\n\n",
+                self.findings.len(),
+                self.files_scanned
+            ));
+        } else {
+            out.push_str(&format!(
+                "**{} active finding(s)** ({} suppressed) across {} item(s) scanned:\n\n",
+                self.findings.len(),
+                self.suppressed.len(),
+                self.files_scanned
+            ));
+        }
+
+        out.push_str("| Severity | Urgency | Rule | Location | Summary |\n");
+        out.push_str("| --- | --- | --- | --- | --- |\n");
+
+        const MAX_SUMMARY_ROWS: usize = 50;
+        for finding in self.findings.iter().take(MAX_SUMMARY_ROWS) {
+            let urgency = if finding.urgency.is_empty() {
+                "—".to_string()
+            } else {
+                finding
+                    .urgency
+                    .iter()
+                    .map(|u| format!("`{}`", u.label()))
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            };
+            let loc = escape_md_cell(&finding.location_display());
+            let title = escape_md_cell(&finding.title);
+            let rule = escape_md_cell(&finding.rule_id);
+            out.push_str(&format!(
+                "| **{}** | {} | `{}` | `{}` | {} |\n",
+                finding.severity.label(),
+                urgency,
+                rule,
+                loc,
+                title
+            ));
+        }
+
+        if self.findings.len() > MAX_SUMMARY_ROWS {
+            out.push_str(&format!(
+                "\n*…and {} additional finding(s). See workflow logs or SARIF output for full details.*\n",
+                self.findings.len() - MAX_SUMMARY_ROWS
+            ));
+        }
+
+        out
+    }
+
     pub fn render_sarif(&self) -> Result<String, serde_json::Error> {
         let mut rules_map: BTreeMap<&str, Value> = BTreeMap::new();
         for finding in self
@@ -445,6 +519,10 @@ fn finding_to_sarif_result(finding: &Finding, suppression: Option<&SuppressedFin
     }
 
     result
+}
+
+fn escape_md_cell(raw: &str) -> String {
+    raw.replace('|', "\\|").replace('\n', " ").replace('\r', "")
 }
 
 #[cfg(test)]
@@ -652,5 +730,25 @@ mod tests {
             result["suppressions"][0]["justification"],
             "Internal registry pins versions (expires 2027-02-01)"
         );
+    }
+
+    #[test]
+    fn renders_markdown_summary_for_empty_and_populated_reports() {
+        let empty = ScanReport::new(".", 10);
+        let md_empty = empty.render_markdown_summary("aegis-ci Scan");
+        assert!(md_empty.contains("### aegis-ci Scan"));
+        assert!(md_empty.contains("**0 findings** across 10 item(s) scanned."));
+
+        let mut populated = ScanReport::new(".", 3);
+        populated.findings.push(sample_finding(
+            "cve/MAL-2026-0001",
+            Severity::Critical,
+            vec![Urgency::Malware],
+            "package-lock.json",
+            Some(12),
+        ));
+        let md = populated.render_markdown_summary("aegis-ci PR Diff");
+        assert!(md.contains("| Severity | Urgency | Rule | Location | Summary |"));
+        assert!(md.contains("| **CRITICAL** | `MALWARE` | `cve/MAL-2026-0001` | `package-lock.json:12` | Sample finding |"));
     }
 }
