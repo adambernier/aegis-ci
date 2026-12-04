@@ -64,6 +64,7 @@ aegis-ci/
 ├── src/
 │   ├── main.rs              # CLI (`aegis-ci scan <path>`)
 │   ├── finding.rs           # Unified Finding, Severity, Urgency, text/JSON/SARIF reporters
+│   ├── git_diff.rs          # Git diff range resolution, multiset finding diff, semantic component diff
 │   ├── policy.rs            # `.aegis.toml` schema, rule overrides, and expiring suppressions
 │   ├── walk.rs              # .gitignore-aware repo walker (`ignore`, hidden(false), skips .git & binaries)
 │   ├── inventory/
@@ -139,8 +140,8 @@ Ordered to remove day-1 adoption friction on existing repositories first, then e
 
 1. **[x] Policy Configuration (`.aegis.toml`) with Expiring Suppressions** *(Tier 1 — Adoption Unlock — Implemented)*
    - Declarative repo policy supporting `exclude` path prefixes, default `fail_on` / `recent_days` / `timeout` / `offline` / `strict_network`, per-rule severity overrides (`low`/`medium`/`high`/`critical`/`off`), and **expiring suppressions** (`id` matching `rule_id` and CVE/OSV aliases, `path`, `package`, `ecosystem`, `reason`, `expires = "YYYY-MM-DD"`), with SARIF 2.1.0 `suppressions`, KEV suppression warnings, and expired-entry resurfacing.
-2. **Git Diff-Only Mode (`aegis-ci diff <base>..<head>`)** *(Tier 1 — PR UX Unlock)*
-   - Flags only **newly introduced** Unicode payloads, AI-config injections, unpinned actions, and newly added vulnerable dependencies on `pull_request`—eliminating day-1 backlog noise while the daily scheduled `aegis-ci scan` continues auditing the full repo for new 1-day CVEs and KEVs.
+2. **[x] Git Diff-Only Mode (`aegis-ci diff <base>..<head>`)** *(Tier 1 — PR UX Unlock — Implemented)*
+   - Flags only **newly introduced** Unicode payloads, AI-config injections, unpinned actions (per-file multiset diff), and **newly added/upgraded** vulnerable dependencies (semantic component set-diff) across `base...head`, `base..head`, `--staged`, and working tree—with `--policy-from-base` anti-tampering support and automatic PR diff mode (`scan-mode: auto`) + shallow-clone handling in `action.yml`.
 3. **[x] PR & Issue Metadata Scanning (`aegis-ci event`)** *(Tier 1 — Unique AI-Era Defense — Implemented)*
    - Scans GitHub PR titles/bodies/branch names, issues, reviews, comments, and discussions (via `$GITHUB_EVENT_PATH`, `--event-json`, or `--stdin`) using `unicode` and prose-calibrated `event/*` prompt-injection & hidden HTML/Markdown comment detectors, wired automatically into `action.yml` (`scan-event: auto`, `scan-repo: auto`) with step-summary reporting.
 4. **FIRST EPSS Enrichment** *(Tier 2 — Threat-Prioritization Depth)*

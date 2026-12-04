@@ -8,6 +8,15 @@ use std::fs;
 use crate::finding::Finding;
 use crate::walk::WalkedFile;
 
+/// Run all offline static security detectors (`unicode` and `ai_config`) on a single file's content.
+pub fn run_offline_checks_on_content(rel_path: &str, content: &str) -> Vec<Finding> {
+    let mut findings = unicode::scan_content(rel_path, content);
+    if ai_config::is_ai_config_path(rel_path) {
+        findings.extend(ai_config::scan_content(rel_path, content));
+    }
+    findings
+}
+
 /// Run all offline static security detectors (`unicode` and `ai_config`) across walked files.
 pub fn run_offline_checks(files: &[WalkedFile]) -> (Vec<Finding>, Vec<String>) {
     let mut findings = Vec::new();
@@ -23,12 +32,7 @@ pub fn run_offline_checks(files: &[WalkedFile]) -> (Vec<Finding>, Vec<String>) {
         };
 
         let content = String::from_utf8_lossy(&bytes);
-
-        findings.extend(unicode::scan_content(&file.rel_path, &content));
-
-        if ai_config::is_ai_config_path(&file.rel_path) {
-            findings.extend(ai_config::scan_content(&file.rel_path, &content));
-        }
+        findings.extend(run_offline_checks_on_content(&file.rel_path, &content));
     }
 
     (findings, warnings)

@@ -65,6 +65,14 @@ inputs:
     description: "Run repository file & CVE scan (auto|true|false; auto skips repo scan on issues/issue_comment/discussion events)"
     required: false
     default: "auto"
+  scan-mode:
+    description: "Repository scan mode (auto|scan|diff; auto runs diff on pull_request and full scan on push/schedule)"
+    required: false
+    default: "auto"
+  diff-range:
+    description: "Optional explicit git diff range when scan-mode is diff (defaults to PR base...HEAD)"
+    required: false
+    default: ""
   scan-event:
     description: "Scan GitHub PR/issue/review/comment metadata from $GITHUB_EVENT_PATH (auto|true|false)"
     required: false
@@ -150,6 +158,8 @@ runs:
       env:
         AEGIS_BIN: ${{ steps.install.outputs.bin }}
         SCAN_REPO: ${{ inputs.scan-repo }}
+        SCAN_MODE: ${{ inputs.scan-mode }}
+        DIFF_RANGE: ${{ inputs.diff-range }}
         SCAN_PATH: ${{ inputs.path }}
         FAIL_ON: ${{ inputs.fail-on }}
         RECENT_DAYS: ${{ inputs.recent-days }}
@@ -165,6 +175,7 @@ runs:
         SARIF_FILE: ${{ inputs.sarif-file }}
         UPLOAD_SARIF: ${{ inputs.upload-sarif }}
         EVENT_NAME: ${{ github.event_name }}
+        PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
       run: |
         set -uo pipefail
 
@@ -195,9 +206,56 @@ runs:
           exit 0
         fi
 
-        args=(
-          scan "${SCAN_PATH}"
-        )
+        use_diff=false
+        case "${SCAN_MODE}" in
+          scan) use_diff=false ;;
+          diff) use_diff=true ;;
+          auto|"")
+            case "${EVENT_NAME}" in
+              pull_request|pull_request_target)
+                use_diff=true
+                ;;
+              *)
+                use_diff=false
+                ;;
+            esac
+            ;;
+          *)
+            echo "::error::Invalid scan-mode value '${SCAN_MODE}' (expected auto, scan, or diff)."
+            echo "exit-code=2" >> "${GITHUB_OUTPUT}"
+            exit 0
+            ;;
+        esac
+
+        effective_range="${DIFF_RANGE}"
+        if [[ "${use_diff}" == "true" && -z "${effective_range}" && -n "${PR_BASE_SHA}" ]]; then
+          if ! git -C "${SCAN_PATH}" cat-file -e "${PR_BASE_SHA}^{commit}" 2>/dev/null; then
+            git -C "${SCAN_PATH}" fetch --no-tags --depth=1 origin "${PR_BASE_SHA}" 2>/dev/null || true
+          fi
+          if git -C "${SCAN_PATH}" cat-file -e "${PR_BASE_SHA}^{commit}" 2>/dev/null; then
+            effective_range="${PR_BASE_SHA}...HEAD"
+          elif [[ "${SCAN_MODE}" == "auto" || -z "${SCAN_MODE}" ]]; then
+            echo "::warning::Base commit ${PR_BASE_SHA} unavailable in shallow clone; falling back to full repository scan. Set actions/checkout fetch-depth: 0 for PR diff mode."
+            use_diff=false
+          else
+            effective_range="${PR_BASE_SHA}...HEAD"
+          fi
+        fi
+
+        if [[ "${use_diff}" == "true" ]]; then
+          args=(diff)
+          if [[ -n "${effective_range}" ]]; then
+            args+=("${effective_range}")
+          fi
+          args+=(--path "${SCAN_PATH}")
+          if [[ "${EVENT_NAME}" == "pull_request" || "${EVENT_NAME}" == "pull_request_target" ]]; then
+            if [[ -z "${CONFIG}" && "${NO_CONFIG}" != "true" ]]; then
+              args+=(--policy-from-base)
+            fi
+          fi
+        else
+          args=(scan "${SCAN_PATH}")
+        fi
 
         if [[ -n "${FAIL_ON}" ]]; then
           args+=(--fail-on "${FAIL_ON}")

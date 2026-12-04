@@ -67,6 +67,11 @@ aegis-ci scan [PATH] \
   --no-suppressions \
   --show-suppressed
 
+# Scan only newly introduced threats and newly added dependencies in a git diff
+aegis-ci diff origin/main...HEAD --policy-from-base
+aegis-ci diff --staged                     # pre-commit hook mode
+aegis-ci diff                              # working tree + untracked files vs HEAD
+
 # Scan GitHub PR/issue/comment metadata (defaults to $GITHUB_EVENT_PATH) or stdin
 aegis-ci event --event-json "$GITHUB_EVENT_PATH" --event-name pull_request
 echo "PR body text" | aegis-ci event --stdin --label "pr#42/body"
@@ -107,7 +112,7 @@ Suppressed findings are excluded from exit-code gating, remain auditable in JSON
 
 ## GitHub Actions Usage
 
-`action.yml` is a fast **composite action** that downloads a prebuilt static release binary (falling back to `cargo build --release` when `version: source` or pre-release) and uploads SARIF before enforcing the exit code so findings always appear in the GitHub Security tab. When `fail-on`, `recent-days`, or `timeout` inputs are omitted, `action.yml` defers to `.aegis.toml` (falling back to built-in defaults). By default (`scan-event: auto`, `scan-repo: auto`), `action.yml` also scans PR/issue/review/comment metadata from `$GITHUB_EVENT_PATH` and skips repo checkout scanning on `issues`/`issue_comment`/`discussion` events.
+`action.yml` is a fast **composite action** that downloads a prebuilt static release binary (falling back to `cargo build --release` when `version: source` or pre-release) and uploads SARIF before enforcing the exit code so findings always appear in the GitHub Security tab. When `fail-on`, `recent-days`, or `timeout` inputs are omitted, `action.yml` defers to `.aegis.toml` (falling back to built-in defaults). By default (`scan-mode: auto`, `scan-event: auto`, `scan-repo: auto`), `action.yml` runs **diff-only mode** with `--policy-from-base` on `pull_request` (zero legacy backlog noise), full-repo `scan` on `push`/`schedule`, scans PR/issue/review/comment metadata from `$GITHUB_EVENT_PATH`, and skips repo checkout scanning on `issues`/`issue_comment`/`discussion` events.
 
 ```yaml
 name: aegis-ci

@@ -12,6 +12,7 @@ use aegis_ci::checks::cve::{
 use aegis_ci::checks::event::{load_event_json, scan_github_event, scan_text};
 use aegis_ci::checks::run_offline_checks;
 use aegis_ci::finding::{OutputFormat, ScanReport, Severity};
+use aegis_ci::git_diff::{load_base_policy, resolve_diff, run_local_diff_checks};
 use aegis_ci::inventory::{extract_inventory, has_inventory_files};
 use aegis_ci::policy::{Policy, load_policy};
 use aegis_ci::walk::{WalkOptions, walk_repo};
@@ -39,6 +40,8 @@ struct Cli {
 enum Command {
     /// Scan a repository or file for AI-era threats and recent/exploited CVEs
     Scan(ScanArgs),
+    /// Scan only newly introduced threats and newly added vulnerable dependencies in a git diff
+    Diff(DiffArgs),
     /// Scan GitHub PR/issue/comment event metadata or stdin for prompt injections and hidden Unicode
     Event(EventArgs),
 }
@@ -84,6 +87,73 @@ struct ScanArgs {
     /// Path to a policy configuration file (defaults to <PATH>/.aegis.toml if present)
     #[arg(long, conflicts_with = "no_config")]
     config: Option<PathBuf>,
+
+    /// Ignore any .aegis.toml policy configuration file
+    #[arg(long)]
+    no_config: bool,
+
+    /// Ignore [[suppress]] entries from policy configuration
+    #[arg(long)]
+    no_suppressions: bool,
+
+    /// Print details of suppressed findings in text output
+    #[arg(long)]
+    show_suppressed: bool,
+}
+
+#[derive(Debug, Args)]
+struct DiffArgs {
+    /// Git diff range (e.g., origin/main...HEAD, HEAD~1..HEAD, or <base-ref>; defaults to working tree vs HEAD)
+    #[arg(conflicts_with = "staged")]
+    range: Option<String>,
+
+    /// Path inside the git repository to diff
+    #[arg(long, default_value = ".")]
+    path: PathBuf,
+
+    /// Diff staged index changes against HEAD (ideal for pre-commit hooks)
+    #[arg(long, conflicts_with = "range")]
+    staged: bool,
+
+    /// Output report format
+    #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
+    format: OutputFormat,
+
+    /// Write formatted report to a file instead of stdout
+    #[arg(short, long)]
+    output: Option<PathBuf>,
+
+    /// Minimum severity level that causes a non-zero exit code (default: high, or .aegis.toml)
+    #[arg(long, value_enum)]
+    fail_on: Option<Severity>,
+
+    /// Mark CVEs published within this many days as RECENT (default: 30, or .aegis.toml)
+    #[arg(long)]
+    recent_days: Option<u64>,
+
+    /// Per-request network timeout in seconds (default: 10, or .aegis.toml)
+    #[arg(long)]
+    timeout: Option<u64>,
+
+    /// Skip online CVE/KEV checks and run offline static diff checks only
+    #[arg(long)]
+    offline: bool,
+
+    /// Exit with code 2 if an online advisory lookup fails
+    #[arg(long)]
+    strict_network: bool,
+
+    /// Relative path prefixes to exclude from diff scanning (repeatable; merged with .aegis.toml)
+    #[arg(long)]
+    exclude: Vec<String>,
+
+    /// Path to a policy configuration file (defaults to <repo>/.aegis.toml if present)
+    #[arg(long, conflicts_with_all = ["no_config", "policy_from_base"])]
+    config: Option<PathBuf>,
+
+    /// Load .aegis.toml from the diff base commit instead of the working tree
+    #[arg(long, conflicts_with_all = ["no_config", "config"])]
+    policy_from_base: bool,
 
     /// Ignore any .aegis.toml policy configuration file
     #[arg(long)]
@@ -150,6 +220,7 @@ async fn main() -> ExitCode {
     let cli = Cli::parse();
     match cli.command {
         Command::Scan(args) => run_scan(args).await,
+        Command::Diff(args) => run_diff(args).await,
         Command::Event(args) => run_event(args),
     }
 }
@@ -282,6 +353,138 @@ async fn run_scan(args: ScanArgs) -> ExitCode {
         let inventory = extract_inventory(&files);
         report.findings.extend(inventory.findings);
         report.warnings.extend(inventory.warnings);
+    }
+
+    if loaded_policy.is_some() {
+        apply_policy_to_report(&policy, &mut report, !args.no_suppressions);
+    }
+
+    report.sort_findings();
+
+    if let Err(code) = emit_report(
+        &report,
+        args.format,
+        args.show_suppressed,
+        args.output.as_deref(),
+    ) {
+        return code;
+    }
+
+    if strict_network && network_errors > 0 {
+        ExitCode::from(EXIT_ERROR)
+    } else if report.exceeds_threshold(fail_on) {
+        ExitCode::from(EXIT_FINDINGS)
+    } else {
+        ExitCode::from(EXIT_OK)
+    }
+}
+
+async fn run_diff(args: DiffArgs) -> ExitCode {
+    let (resolved, resolve_warnings) =
+        match resolve_diff(&args.path, args.range.as_deref(), args.staged) {
+            Ok(res) => res,
+            Err(err) => {
+                eprintln!("aegis-ci error: {err}");
+                return ExitCode::from(EXIT_ERROR);
+            }
+        };
+
+    let loaded_policy: Option<Policy> = if args.no_config {
+        None
+    } else if args.policy_from_base {
+        match load_base_policy(&resolved) {
+            Ok(p) => p,
+            Err(err) => {
+                eprintln!("aegis-ci error: {err}");
+                return ExitCode::from(EXIT_ERROR);
+            }
+        }
+    } else {
+        match load_policy(&resolved.repo_root, args.config.as_deref(), false) {
+            Ok(loaded) => loaded.map(|(_, p)| p),
+            Err(err) => {
+                eprintln!("aegis-ci error: {err}");
+                return ExitCode::from(EXIT_ERROR);
+            }
+        }
+    };
+
+    let policy = loaded_policy.clone().unwrap_or_default();
+    let fail_on = args
+        .fail_on
+        .or(policy.scan.fail_on)
+        .unwrap_or(DEFAULT_FAIL_ON);
+    let recent_days = args
+        .recent_days
+        .or(policy.scan.recent_days)
+        .unwrap_or(DEFAULT_RECENT_DAYS);
+    let timeout_secs = args
+        .timeout
+        .or(policy.scan.timeout)
+        .unwrap_or(DEFAULT_TIMEOUT_SECS);
+    let offline = args.offline || policy.scan.offline.unwrap_or(false);
+    let strict_network = args.strict_network || policy.scan.strict_network.unwrap_or(false);
+
+    let mut excludes = policy.scan.exclude.clone();
+    excludes.extend(args.exclude.iter().cloned());
+
+    let local_res = match run_local_diff_checks(&resolved, &excludes) {
+        Ok(res) => res,
+        Err(err) => {
+            eprintln!("aegis-ci error: {err}");
+            return ExitCode::from(EXIT_ERROR);
+        }
+    };
+
+    let mut report = ScanReport::new(resolved.display_target.clone(), local_res.files_scanned);
+    report.warnings.extend(resolve_warnings);
+    report.warnings.extend(local_res.warnings);
+    report.findings.extend(local_res.findings);
+
+    if args.policy_from_base && local_res.policy_file_modified {
+        let short_base = &resolved.base_sha[..resolved.base_sha.len().min(8)];
+        report.warnings.push(format!(
+            ".aegis.toml was modified in this diff; enforcing policy from base commit ({short_base})"
+        ));
+    }
+
+    let mut network_errors: usize = 0;
+    if !offline && !local_res.new_components.is_empty() {
+        let cve_config = CveConfig {
+            osv_base_url: env::var("AEGIS_OSV_URL")
+                .unwrap_or_else(|_| DEFAULT_OSV_BASE_URL.to_string()),
+            cisa_kev_url: env::var("AEGIS_KEV_URL")
+                .unwrap_or_else(|_| DEFAULT_CISA_KEV_URL.to_string()),
+            recent_days,
+            timeout: Duration::from_secs(timeout_secs),
+            ..CveConfig::default()
+        };
+
+        match build_http_client(cve_config.timeout) {
+            Ok(client) => {
+                let kev = match fetch_cisa_kev(&client, &cve_config.cisa_kev_url).await {
+                    Ok(catalog) => catalog,
+                    Err(err) => {
+                        report
+                            .warnings
+                            .push(format!("{err}; continuing without CISA KEV enrichment"));
+                        network_errors += 1;
+                        KevCatalog::default()
+                    }
+                };
+                let cve_res =
+                    audit_components(&client, &local_res.new_components, &kev, &cve_config).await;
+                report.findings.extend(cve_res.findings);
+                report.warnings.extend(cve_res.warnings);
+                network_errors += cve_res.network_errors;
+            }
+            Err(err) => {
+                report
+                    .warnings
+                    .push(format!("failed to initialize HTTP client: {err}"));
+                network_errors += 1;
+            }
+        }
     }
 
     if loaded_policy.is_some() {
