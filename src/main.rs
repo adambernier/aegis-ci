@@ -17,6 +17,7 @@ use aegis_ci::checks::package_age::{
 use aegis_ci::checks::run_offline_checks;
 use aegis_ci::finding::{OutputFormat, ScanReport, Severity};
 use aegis_ci::git_diff::{load_base_policy, resolve_diff, run_local_diff_checks};
+use aegis_ci::hook::{HookAgent, HookConfig, evaluate_hook_payload};
 use aegis_ci::inventory::{extract_inventory, has_inventory_files};
 use aegis_ci::policy::{Policy, load_policy};
 use aegis_ci::walk::{WalkOptions, walk_repo};
@@ -48,6 +49,8 @@ enum Command {
     Diff(DiffArgs),
     /// Scan GitHub PR/issue/comment event metadata or stdin for prompt injections and hidden Unicode
     Event(EventArgs),
+    /// Run as a local AI coding agent lifecycle hook (Claude Code, Gemini CLI, Cursor)
+    Hook(HookArgs),
 }
 
 #[derive(Debug, Args)]
@@ -243,6 +246,29 @@ struct EventArgs {
     show_suppressed: bool,
 }
 
+#[derive(Debug, Args)]
+struct HookArgs {
+    /// Target AI coding agent whose JSON hook protocol is read on stdin
+    #[arg(value_enum)]
+    agent: HookAgent,
+
+    /// Minimum severity level that blocks tool execution or emits a warning (default: high)
+    #[arg(long, value_enum)]
+    fail_on: Option<Severity>,
+
+    /// Never hard-block with exit code 2; emit warnings/additionalContext instead
+    #[arg(long)]
+    warn_only: bool,
+
+    /// Explicit personal policy file path (repo-local .aegis.toml is intentionally ignored in hook mode)
+    #[arg(long)]
+    config: Option<PathBuf>,
+
+    /// Ignore [[suppress]] entries from --config policy file
+    #[arg(long)]
+    no_suppressions: bool,
+}
+
 #[tokio::main]
 async fn main() -> ExitCode {
     let cli = Cli::parse();
@@ -250,6 +276,7 @@ async fn main() -> ExitCode {
         Command::Scan(args) => run_scan(args).await,
         Command::Diff(args) => run_diff(args).await,
         Command::Event(args) => run_event(args),
+        Command::Hook(args) => run_hook(args),
     }
 }
 
@@ -699,6 +726,54 @@ fn run_event(args: EventArgs) -> ExitCode {
     } else {
         ExitCode::from(EXIT_OK)
     }
+}
+
+fn run_hook(args: HookArgs) -> ExitCode {
+    let policy = match args.config.as_deref() {
+        Some(path) => match load_policy(Path::new("."), Some(path), false) {
+            Ok(loaded) => loaded.map(|(_, p)| p),
+            Err(err) => {
+                eprintln!(
+                    "aegis-ci hook warning: failed to load --config {}: {err}; continuing with default policy",
+                    path.display()
+                );
+                None
+            }
+        },
+        None => None,
+    };
+
+    let fail_on = args
+        .fail_on
+        .or_else(|| policy.as_ref().and_then(|p| p.scan.fail_on))
+        .unwrap_or(DEFAULT_FAIL_ON);
+
+    let mut raw = String::new();
+    if let Err(err) = io::stdin().read_to_string(&mut raw) {
+        eprintln!("aegis-ci hook warning: failed to read stdin: {err}");
+        return ExitCode::from(EXIT_OK);
+    }
+
+    let config = HookConfig {
+        agent: args.agent,
+        fail_on,
+        warn_only: args.warn_only,
+        policy,
+        no_suppressions: args.no_suppressions,
+    };
+    let outcome = evaluate_hook_payload(&raw, &config);
+
+    if let Some(stdout) = &outcome.stdout {
+        println!("{stdout}");
+    }
+    if let Some(stderr) = &outcome.stderr {
+        eprint!("{stderr}");
+        if !stderr.ends_with('\n') {
+            eprintln!();
+        }
+    }
+
+    ExitCode::from(outcome.exit_code)
 }
 
 fn emit_report(

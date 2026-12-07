@@ -85,6 +85,59 @@ pub fn scan_content(rel_path: &str, content: &str) -> Vec<Finding> {
     findings
 }
 
+/// Scan a standalone shell command string (e.g., from an AI coding agent `PreToolUse` /
+/// `BeforeTool` / `beforeShellExecution` hook) for piped remote execution, credential
+/// exfiltration, reverse shells, or obfuscated inline `node -e` / `python -c` payloads.
+pub fn scan_shell_command(label: &str, command: &str) -> Vec<Finding> {
+    let mut findings = Vec::new();
+    let snippet = truncate_snippet(command, 160);
+
+    if let Some(m) = CRITICAL_SHELL_PAYLOAD_RE.find(command) {
+        findings.push(Finding {
+            rule_id: "hook/shell-exfiltration".to_string(),
+            check: CheckKind::SupplyChain,
+            severity: Severity::Critical,
+            urgency: Vec::new(),
+            title: "Dangerous piped execution or credential exfiltration in shell command"
+                .to_string(),
+            message: format!(
+                "Shell command matched high-risk remote execution or exfiltration pattern \"{}\" in `{snippet}`.",
+                m.as_str().trim()
+            ),
+            path: label.to_string(),
+            line: Some(1),
+            column: Some(m.start() + 1),
+            remediation: Some(
+                "Block this command and inspect why the agent attempted remote script execution, a reverse shell, or credential exfiltration."
+                    .to_string(),
+            ),
+            details: Some(json!({ "command": snippet })),
+        });
+    } else if let Some(m) = OBFUSCATED_INLINE_EXEC_RE.find(command) {
+        findings.push(Finding {
+            rule_id: "hook/obfuscated-exec".to_string(),
+            check: CheckKind::SupplyChain,
+            severity: Severity::High,
+            urgency: Vec::new(),
+            title: "Obfuscated inline script execution in shell command".to_string(),
+            message: format!(
+                "Shell command executes obfuscated or network-capable inline code \"{}\" in `{snippet}`.",
+                m.as_str().trim()
+            ),
+            path: label.to_string(),
+            line: Some(1),
+            column: Some(m.start() + 1),
+            remediation: Some(
+                "Review the inline script payload carefully before approving execution."
+                    .to_string(),
+            ),
+            details: Some(json!({ "command": snippet })),
+        });
+    }
+
+    findings
+}
+
 const PACKAGE_LIFECYCLE_HOOKS: &[&str] = &[
     "preinstall",
     "install",

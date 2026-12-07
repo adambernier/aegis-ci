@@ -167,7 +167,7 @@ pub struct ScanReport {
     pub warnings: Vec<String>,
 }
 
-fn cmp_findings(a: &Finding, b: &Finding) -> std::cmp::Ordering {
+pub(crate) fn cmp_findings(a: &Finding, b: &Finding) -> std::cmp::Ordering {
     b.severity
         .cmp(&a.severity)
         .then_with(|| {

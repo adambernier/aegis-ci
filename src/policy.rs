@@ -49,6 +49,8 @@ const KNOWN_STATIC_RULES: &[&str] = &[
     "supply-chain/lockfile-unexpected-registry",
     "supply-chain/cargo-insecure-source",
     "supply-chain/new-package-age",
+    "hook/shell-exfiltration",
+    "hook/obfuscated-exec",
 ];
 
 #[derive(Debug, Error)]

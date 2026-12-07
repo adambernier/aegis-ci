@@ -154,7 +154,16 @@ aegis-ci diff                              # working tree + untracked files vs H
 # Scan GitHub PR/issue/comment metadata (defaults to $GITHUB_EVENT_PATH) or stdin
 aegis-ci event --event-json "$GITHUB_EVENT_PATH" --event-name pull_request
 echo "PR body text" | aegis-ci event --stdin --label "pr#42/body"
+
+# Run as a local AI coding agent lifecycle hook (Claude Code, Gemini CLI, Cursor)
+aegis-ci hook claude [--fail-on high] [--warn-only] [--config ~/.config/aegis-ci/policy.toml]
 ```
+
+### AI Coding Agent Hooks (Claude Code, Gemini CLI & Cursor)
+
+Defend your local coding agent **before** CI runs—blocking poisoned `AGENTS.md` / `.mcp.json` reads, hidden Unicode stego, piped shell exfiltration (`curl | sh`), and prompt-injected MCP/web tool responses via a single zero-dependency command (`aegis-ci hook claude|gemini|cursor`). Hook mode is 100% offline and intentionally ignores repo-local `.aegis.toml` so cloned repos cannot disable your global hooks.
+
+See **[docs/AGENT_HOOKS.md](./docs/AGENT_HOOKS.md)** for copy-paste global configs for `~/.claude/settings.json`, `~/.gemini/settings.json`, and `~/.cursor/hooks.json`.
 
 ### Policy Configuration (`.aegis.toml`)
 
