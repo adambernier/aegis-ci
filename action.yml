@@ -94,7 +94,7 @@ inputs:
     required: false
     default: "auto"
   version:
-    description: "Release tag to download (e.g., v0.5.1, latest), 'auto' to match the action ref or pinned commit's Cargo.toml version, or 'source' to build via cargo"
+    description: "Release tag to download (e.g., v0.6.0, latest), 'auto' to match the action ref or pinned commit's Cargo.toml version, or 'source' to build via cargo"
     required: false
     default: "auto"
   verify-attestation:
