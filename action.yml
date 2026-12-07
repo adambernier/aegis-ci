@@ -90,7 +90,11 @@ inputs:
     required: false
     default: "auto"
   version:
-    description: "Release tag to download (e.g., v0.5.0, latest), 'auto' to match the action's semver tag, or 'source' to build via cargo"
+    description: "Release tag to download (e.g., v0.5.0, latest), 'auto' to match the action ref or pinned commit's Cargo.toml version, or 'source' to build via cargo"
+    required: false
+    default: "auto"
+  verify-attestation:
+    description: "Verify GitHub SLSA build provenance attestation for prebuilt binaries (auto|true|false)"
     required: false
     default: "auto"
 
@@ -113,17 +117,43 @@ runs:
       shell: bash
       env:
         AEGIS_VERSION: ${{ inputs.version }}
+        VERIFY_ATTESTATION: ${{ inputs.verify-attestation }}
         ACTION_REF: ${{ github.action_ref }}
         ACTION_PATH: ${{ github.action_path }}
         RUNNER_OS_NAME: ${{ runner.os }}
         RUNNER_ARCH_NAME: ${{ runner.arch }}
+        GH_TOKEN: ${{ github.token }}
       run: |
         set -euo pipefail
+
+        case "${VERIFY_ATTESTATION}" in
+          auto|true|false|"") ;;
+          *)
+            echo "::error::Invalid verify-attestation value '${VERIFY_ATTESTATION}' (expected auto, true, or false)."
+            exit 2
+            ;;
+        esac
 
         effective_version="${AEGIS_VERSION}"
         if [[ -z "${effective_version}" || "${effective_version}" == "auto" ]]; then
           if [[ "${ACTION_REF}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+ ]]; then
             effective_version="${ACTION_REF}"
+          elif [[ -f "${ACTION_PATH}/Cargo.toml" ]]; then
+            crate_version="$(awk '
+              /^\[package\]/ { in_pkg=1; next }
+              /^\[/ { in_pkg=0 }
+              in_pkg && /^version[[:space:]]*=/ {
+                sub(/^[^"]*"/, "")
+                sub(/".*$/, "")
+                print
+                exit
+              }
+            ' "${ACTION_PATH}/Cargo.toml")"
+            if [[ "${crate_version}" =~ ^[0-9]+\.[0-9]+\.[0-9]+([+-][0-9A-Za-z.-]+)?$ ]]; then
+              effective_version="v${crate_version}"
+            else
+              effective_version="latest"
+            fi
           else
             effective_version="latest"
           fi
@@ -168,6 +198,39 @@ runs:
               echo "::error::SHA-256 checksum mismatch for ${asset} (expected '${expected_sha}', got '${actual_sha}')."
               exit 2
             fi
+
+            if [[ "${VERIFY_ATTESTATION}" != "false" ]]; then
+              is_legacy_release=false
+              if [[ "${effective_version}" =~ ^v0\.([0-4]\.[0-9]+|5\.0)$ ]]; then
+                is_legacy_release=true
+              fi
+
+              if [[ "${VERIFY_ATTESTATION}" != "true" && "${is_legacy_release}" == "true" ]]; then
+                echo "::notice::Skipping SLSA build provenance verification for pre-attestation release ${effective_version} (SHA-256 verified)."
+              elif ! command -v gh >/dev/null 2>&1 || [[ -z "${GH_TOKEN:-}" ]]; then
+                if [[ "${VERIFY_ATTESTATION}" == "true" ]]; then
+                  echo "::error::gh CLI and GH_TOKEN are required when verify-attestation is 'true'."
+                  exit 2
+                fi
+                echo "::warning::gh CLI or GH_TOKEN unavailable; skipping SLSA attestation verification (SHA-256 verified)."
+              else
+                attest_args=(
+                  attestation verify "${install_dir}/${asset}"
+                  --repo adambernier/aegis-ci
+                  --signer-workflow adambernier/aegis-ci/.github/workflows/release.yml
+                  --deny-self-hosted-runners
+                )
+                if [[ "${effective_version}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+ ]]; then
+                  attest_args+=(--source-ref "refs/tags/${effective_version}")
+                fi
+                if ! gh "${attest_args[@]}"; then
+                  echo "::error::SLSA build provenance verification failed for ${asset} (${effective_version})."
+                  exit 2
+                fi
+                echo "Verified SLSA build provenance attestation for ${asset} (${effective_version})."
+              fi
+            fi
+
             tar -xzf "${install_dir}/${asset}" -C "${install_dir}"
             chmod +x "${install_dir}/aegis-ci"
             downloaded=true

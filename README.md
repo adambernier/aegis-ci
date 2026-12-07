@@ -84,7 +84,7 @@ Security tools run inside your CI pipeline and deserve strict scrutiny. `aegis-c
 - **Strictly read-only on your repository:** Never modifies repository files or runs project code/build scripts. The only external command ever invoked is read-only `git` in `diff` mode.
 - **Hardened against hostile PRs:** In GitHub Actions PR runs, `action.yml` passes `--policy-from-base` so `.aegis.toml` is loaded from the trusted base commit—preventing an attacker from suppressing their own payload in the same PR.
 - **Zero telemetry & zero source-code egress:** Source files, git diffs, file paths, PR/issue text, secrets, and environment variables **never leave the runner**. Pass `--offline` to disable all network traffic completely.
-- **Minimal GitHub permissions & build-from-source option:** Runs with `contents: read` (plus optional `security-events: write` only when `upload-sarif: true`). All third-party actions in `action.yml` and `.github/workflows/` are pinned to full 40-character commit SHAs. Prebuilt binaries are SHA-256 verified against release checksums, or set `version: source` in `action.yml` to compile directly from source on the runner.
+- **Minimal GitHub permissions, SHA pinning & build provenance:** Runs with `contents: read` (plus optional `security-events: write` only when `upload-sarif: true`). All third-party actions in `action.yml` and `.github/workflows/` are pinned to full 40-character commit SHAs. Pinning `uses: adambernier/aegis-ci@<commit-sha>` automatically resolves the matching version from that commit's `Cargo.toml` (never drifting to `latest`). Prebuilt binaries are SHA-256 verified against release checksums, releases built by `release.yml` include **GitHub SLSA build provenance attestations** (verified automatically via `verify-attestation: auto` for `v0.5.1+` / `v0.6.0+` or locally with `gh attestation verify`), and `version: source` compiles directly from source on the runner.
 
 ### Exact Outbound Network Footprint (Online Mode Only)
 
@@ -213,7 +213,7 @@ Suppressed findings are excluded from exit-code gating, remain auditable in JSON
 
 ## GitHub Actions Usage
 
-`action.yml` is a fast **composite action** that downloads the matching prebuilt static release binary (verifying its SHA-256 checksum, and falling back to `cargo build --release` when `version: source` or pre-release), appends a Markdown findings table to `$GITHUB_STEP_SUMMARY` (`step-summary: true`, so fork PRs see findings even without `security-events: write`), and uploads SARIF before enforcing the exit code so findings always appear in the GitHub Security tab.
+`action.yml` is a fast **composite action** that downloads the matching prebuilt static release binary (resolving the exact version from the action ref or pinned commit's `Cargo.toml`, verifying its SHA-256 checksum and SLSA build provenance attestation, and falling back to `cargo build --release` when `version: source` or pre-release), appends a Markdown findings table to `$GITHUB_STEP_SUMMARY` (`step-summary: true`, so fork PRs see findings even without `security-events: write`), and uploads SARIF before enforcing the exit code so findings always appear in the GitHub Security tab.
 
 By default (`scan-mode: auto`, `scan-event: auto`, `scan-repo: auto`):
 - On **`pull_request`**: runs **diff-only mode** (`aegis-ci diff --policy-from-base`) with zero legacy backlog noise **and** scans the PR title, body, and branch name for prompt injections / hidden Unicode.

@@ -39,7 +39,7 @@ Keep the crate version and Git tag aligned 1:1 (required before publishing to `c
 
 ## 3. Tag & Push (Triggers Cross-Platform Binary Build)
 
-`.github/workflows/release.yml` triggers on `v*.*.*` tags (ignoring floating major tags like `v0`), builds Linux/macOS x64 + ARM64 tarballs and `.sha256` checksums, and creates the GitHub Release automatically:
+`.github/workflows/release.yml` triggers on `v*.*.*` tags (ignoring floating major tags like `v0`), builds Linux/macOS x64 + ARM64 tarballs and `.sha256` checksums, signs GitHub SLSA build provenance attestations (`actions/attest-build-provenance`) for each tarball and binary, and creates the GitHub Release automatically:
 
 ```bash
 git tag -a vX.Y.Z -m "vX.Y.Z"
@@ -50,6 +50,15 @@ git push -f origin v0
 
 Wait for the **CI** and **Release** workflows to finish at:
 `https://github.com/adambernier/aegis-ci/actions`
+
+Optionally verify a published release asset's SLSA attestation locally:
+
+```bash
+gh attestation verify aegis-ci-x86_64-unknown-linux-gnu.tar.gz \
+  --repo adambernier/aegis-ci \
+  --signer-workflow adambernier/aegis-ci/.github/workflows/release.yml \
+  --deny-self-hosted-runners
+```
 
 ---
 
