@@ -6,7 +6,7 @@
 
 **A fast, single-binary Rust security scanner and GitHub Action built to defend open-source repositories against AI-era threats and rapidly weaponized 1-day CVEs.**
 
-> **Development note:** Designed and developed using **Google Gemini**. See [PLAN.md](./PLAN.md) for the full architecture and roadmap.
+> **Zero AI at runtime:** While `aegis-ci` was designed and built with **Google Gemini** (see [PLAN.md](./PLAN.md)), the scanner itself is a **100% deterministic static Rust binary**—no LLM API calls, no telemetry, and zero source-code uploads.
 
 ---
 
@@ -21,6 +21,83 @@ AI lowers the cost of attacking open-source repositories in two distinct ways:
    - Newly disclosed vulnerabilities, malicious packages (`MAL-*`), lockfile registry tampering, and AI-hallucinated ("slopsquatted") dependencies can be weaponized within hours against repositories and CI/CD workflows—even when no new PR is opened.
 
 `aegis-ci` unifies **offline AI-era & supply-chain static checks**, **diff-only package-age slopsquatting detection**, and **threat-prioritized CVE/malware auditing** (OSV + OpenSSF `MAL-*` + CISA KEV + FIRST EPSS + recent-disclosure urgency) in one lightweight static Rust binary that runs locally, in pre-commit hooks, on `pull_request`, and on scheduled daily audits.
+
+---
+
+## How It Works
+
+```mermaid
+flowchart LR
+    subgraph Inputs["Inputs (Read-Only)"]
+        direction TB
+        Repo["Repo Files, Workflows, AI Configs & Lockfiles"]
+        Event["GitHub Event JSON (PR / Issue / Comment)"]
+        Policy[".aegis.toml (Trusted Base Commit on PRs)"]
+    end
+
+    subgraph Local["aegis-ci Binary (100% Local, Deterministic, Zero LLMs)"]
+        direction TB
+        Static["Offline Checks: Unicode, AI Config, Event, Workflows, Supply Chain"]
+        Inv["Dependency & Action Extractor"]
+        Online["Advisory & Package-Age Correlator"]
+        Gate["Policy Engine, Expiring Suppressions & Gate"]
+    end
+
+    subgraph External["Public Read-Only APIs (Skipped with --offline)"]
+        direction TB
+        OSV["api.osv.dev (OSV & OpenSSF MAL-*)"]
+        Feeds["cisa.gov (KEV) & api.first.org (EPSS)"]
+        Reg["npmjs.org, pypi.org, crates.io (Diff-Only Age)"]
+    end
+
+    subgraph Outputs["Outputs"]
+        direction TB
+        Summary["Text / JSON & $GITHUB_STEP_SUMMARY"]
+        SARIF["SARIF 2.1.0 -> GitHub Security Tab"]
+        Exit["Exit Code (0 Pass / 1 Findings / 2 Error)"]
+    end
+
+    Repo --> Static
+    Event --> Static
+    Repo --> Inv
+    Policy --> Gate
+
+    Static --> Gate
+    Inv --> Online
+    Online <-->|"Only ecosystem, name & version (0 source code)"| OSV
+    Online <-->|"Public KEV feed & matched CVE IDs only"| Feeds
+    Online <-->|"Newly added package names only (diff mode)"| Reg
+    Online --> Gate
+
+    Gate --> Summary
+    Gate --> SARIF
+    Gate --> Exit
+```
+
+---
+
+## Security, Privacy & Trust Model
+
+Security tools run inside your CI pipeline and deserve strict scrutiny. `aegis-ci` is designed around minimal privileges and verifiable guarantees:
+
+- **Small, auditable, memory-safe Rust:** Pure Rust with **zero `unsafe` blocks**, 11 direct dependencies in [`Cargo.toml`](./Cargo.toml), pure-Rust TLS (`rustls`), MIT-licensed, and self-scanned in CI on every push and PR.
+- **Strictly read-only on your repository:** Never modifies repository files or runs project code/build scripts. The only external command ever invoked is read-only `git` in `diff` mode.
+- **Hardened against hostile PRs:** In GitHub Actions PR runs, `action.yml` passes `--policy-from-base` so `.aegis.toml` is loaded from the trusted base commit—preventing an attacker from suppressing their own payload in the same PR.
+- **Zero telemetry & zero source-code egress:** Source files, git diffs, file paths, PR/issue text, secrets, and environment variables **never leave the runner**. Pass `--offline` to disable all network traffic completely.
+- **Minimal GitHub permissions & build-from-source option:** Runs with `contents: read` (plus optional `security-events: write` only when `upload-sarif: true`). All third-party actions in `action.yml` and `.github/workflows/` are pinned to full 40-character commit SHAs. Prebuilt binaries are SHA-256 verified against release checksums, or set `version: source` in `action.yml` to compile directly from source on the runner.
+
+### Exact Outbound Network Footprint (Online Mode Only)
+
+When `--offline` is **not** set, `aegis-ci` only contacts these public, unauthenticated read-only endpoints (every endpoint can be disabled via `--offline` or overridden for air-gapped mirrors via `AEGIS_*_URL` env vars):
+
+| Endpoint | When Contacted | Data Sent |
+| --- | --- | --- |
+| `https://api.osv.dev` | `scan` and `diff` (when dependencies/actions exist) | Deduplicated `(ecosystem, package_name, version)` tuples and matched advisory IDs |
+| `https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json` | `scan` and `diff` (when dependencies/actions exist) | None (static public `GET`) |
+| `https://api.first.org/data/v1/epss` | Only when OSV returns `CVE-*` matches | Matched public `CVE-*` IDs only |
+| `https://registry.npmjs.org`, `https://pypi.org`, `https://crates.io` | `diff` mode only, for newly added packages (`--new-package-days > 0`) | Newly added package names only (capped at 60 per diff) |
+
+See [SECURITY.md](./SECURITY.md) for our vulnerability reporting policy and scope.
 
 ---
 
