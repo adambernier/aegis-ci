@@ -32,56 +32,6 @@ AI lowers the cost of attacking open-source repositories in two distinct ways:
 
 ![aegis-ci Trust Boundary and Data Flow Architecture](./docs/assets/trust-architecture.svg)
 
-### Data-Flow Graph (Mermaid)
-
-```mermaid
-flowchart LR
-    subgraph Inputs["Inputs (Read-Only)"]
-        direction TB
-        Repo["Repo Files, Workflows, AI Configs & Lockfiles"]
-        Event["GitHub Event JSON (PR / Issue / Comment)"]
-        Policy[".aegis.toml (Trusted Base Commit on PRs)"]
-    end
-
-    subgraph Local["aegis-ci Binary (100% Local, Deterministic, Zero LLMs)"]
-        direction TB
-        Static["Offline Checks: Unicode, AI Config, Event, Workflows, Supply Chain"]
-        Inv["Dependency & Action Extractor"]
-        Online["Advisory & Package-Age Correlator"]
-        Gate["Policy Engine, Expiring Suppressions & Gate"]
-    end
-
-    subgraph External["Public Read-Only APIs (Skipped with --offline)"]
-        direction TB
-        OSV["api.osv.dev (OSV & OpenSSF MAL-*)"]
-        Feeds["cisa.gov (KEV) & api.first.org (EPSS)"]
-        Reg["npmjs.org, pypi.org, crates.io (Diff-Only Age)"]
-    end
-
-    subgraph Outputs["Outputs"]
-        direction TB
-        Summary["Text / JSON & $GITHUB_STEP_SUMMARY"]
-        SARIF["SARIF 2.1.0 -> GitHub Security Tab"]
-        Exit["Exit Code (0 Pass / 1 Findings / 2 Error)"]
-    end
-
-    Repo --> Static
-    Event --> Static
-    Repo --> Inv
-    Policy --> Gate
-
-    Static --> Gate
-    Inv --> Online
-    Online <-->|"Only ecosystem, name & version (0 source code)"| OSV
-    Online <-->|"Public KEV feed & matched CVE IDs only"| Feeds
-    Online <-->|"Newly added package names only (diff mode)"| Reg
-    Online --> Gate
-
-    Gate --> Summary
-    Gate --> SARIF
-    Gate --> Exit
-```
-
 ---
 
 ## Security, Privacy & Trust Model
