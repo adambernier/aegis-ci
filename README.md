@@ -81,11 +81,14 @@ See [SECURITY.md](./SECURITY.md) for our vulnerability reporting policy and scop
 
 ---
 
-## Quick Start (Local CLI, Docker & `pre-commit`)
+## Quick Start (Local CLI, Homebrew, Docker & `pre-commit`)
 
-Install via Cargo (`crates.io` or `cargo-binstall`), run via Docker (`ghcr.io`, no Rust toolchain required), or build from source:
+Install via Homebrew (macOS/Linux, no Rust required), Cargo (`crates.io` or `cargo-binstall`), Docker (`ghcr.io`), or build from source:
 
 ```bash
+# Install via Homebrew (macOS & Linux, v0.5.1+)
+brew install adambernier/tap/aegis-ci
+
 # Install from crates.io (Rust 1.85+)
 cargo install aegis-ci
 
@@ -254,4 +257,4 @@ jobs:
 
 ## Roadmap
 
-See [PLAN.md](./PLAN.md) and [docs/DISTRIBUTION.md](./docs/DISTRIBUTION.md) for the full architecture and v0.6 roadmap (inline GitHub workflow annotations, `aegis-ci init`/`baseline`/`rules`, Homebrew tap, expanded lockfile/Dockerfile coverage, and offline OSV advisory bundles).
+See [PLAN.md](./PLAN.md) and [docs/DISTRIBUTION.md](./docs/DISTRIBUTION.md) for the full architecture and v0.6 roadmap (inline GitHub workflow annotations, `aegis-ci init`/`baseline`/`rules`, expanded lockfile/Dockerfile coverage, and offline OSV advisory bundles).

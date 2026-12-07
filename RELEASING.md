@@ -129,3 +129,21 @@ After the first tagged release pushes `ghcr.io/adambernier/aegis-ci`:
      --signer-workflow adambernier/aegis-ci/.github/workflows/release.yml \
      --deny-self-hosted-runners
    ```
+
+---
+
+## 7. Homebrew Tap (`adambernier/homebrew-tap`)
+
+`.github/workflows/release.yml` includes a `homebrew` job that renders `Formula/aegis-ci.rb` with all four macOS/Linux x64+ARM64 release URLs and SHA-256 digests and commits it to `adambernier/homebrew-tap` on every `v*.*.*` tag (skipping cleanly with a notice if `HOMEBREW_TAP_TOKEN` is not configured).
+
+### One-Time Setup
+
+1. Create a public GitHub repository named `adambernier/homebrew-tap` (initialize with a `README.md` so the default branch exists).
+2. Create a **Fine-grained Personal Access Token** scoped strictly to:
+   - **Repository access:** Only select repositories → `adambernier/homebrew-tap`
+   - **Permissions:** Repository permissions → **Contents: Read and write**
+3. Save that token as a repository Actions secret named `HOMEBREW_TAP_TOKEN` in `adambernier/aegis-ci` (**Settings → Secrets and variables → Actions**).
+4. On the next `v*.*.*` release tag, `Formula/aegis-ci.rb` will be published automatically and users can install via:
+   ```bash
+   brew install adambernier/tap/aegis-ci
+   ```
