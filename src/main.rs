@@ -19,9 +19,12 @@ use aegis_ci::finding::{OutputFormat, ScanReport, Severity};
 use aegis_ci::git_diff::{load_base_policy, resolve_diff, run_local_diff_checks};
 use aegis_ci::hook::{HookAgent, HookConfig, evaluate_hook_payload};
 use aegis_ci::inventory::{extract_inventory, has_inventory_files};
-use aegis_ci::policy::{Policy, load_policy};
+use aegis_ci::policy::{
+    DEFAULT_POLICY_FILENAME, Policy, compute_expiry_date, filter_rules, generate_baseline_toml,
+    load_policy, render_rules_table,
+};
 use aegis_ci::walk::{WalkOptions, walk_repo};
-use clap::{Args, Parser, Subcommand};
+use clap::{Args, Parser, Subcommand, ValueEnum};
 
 const EXIT_OK: u8 = 0;
 const EXIT_FINDINGS: u8 = 1;
@@ -51,6 +54,10 @@ enum Command {
     Event(EventArgs),
     /// Run as a local AI coding agent lifecycle hook (Claude Code, Gemini CLI, Cursor)
     Hook(HookArgs),
+    /// List all built-in security rules, default severities, categories, and modes
+    Rules(RulesArgs),
+    /// Generate expiring [[suppress]] entries in .aegis.toml for pre-existing repository findings
+    Baseline(BaselineArgs),
 }
 
 #[derive(Debug, Args)]
@@ -70,6 +77,10 @@ struct ScanArgs {
     /// Append a Markdown findings summary to a file (e.g., $GITHUB_STEP_SUMMARY)
     #[arg(long)]
     summary_file: Option<PathBuf>,
+
+    /// Emit inline GitHub Actions workflow annotations (::error/::warning/::notice) alongside report output
+    #[arg(long)]
+    github_annotations: bool,
 
     /// Minimum severity level that causes a non-zero exit code (default: high, or .aegis.toml)
     #[arg(long, value_enum)]
@@ -141,6 +152,10 @@ struct DiffArgs {
     /// Append a Markdown findings summary to a file (e.g., $GITHUB_STEP_SUMMARY)
     #[arg(long)]
     summary_file: Option<PathBuf>,
+
+    /// Emit inline GitHub Actions workflow annotations (::error/::warning/::notice) alongside report output
+    #[arg(long)]
+    github_annotations: bool,
 
     /// Minimum severity level that causes a non-zero exit code (default: high, or .aegis.toml)
     #[arg(long, value_enum)]
@@ -225,6 +240,10 @@ struct EventArgs {
     #[arg(long)]
     summary_file: Option<PathBuf>,
 
+    /// Emit inline GitHub Actions workflow annotations (::error/::warning/::notice) alongside report output
+    #[arg(long)]
+    github_annotations: bool,
+
     /// Minimum severity level that causes a non-zero exit code (default: high, or .aegis.toml)
     #[arg(long, value_enum)]
     fail_on: Option<Severity>,
@@ -269,6 +288,81 @@ struct HookArgs {
     no_suppressions: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum RulesFormat {
+    Text,
+    Json,
+}
+
+#[derive(Debug, Args)]
+struct RulesArgs {
+    /// Output format (text|json)
+    #[arg(long, value_enum, default_value_t = RulesFormat::Text)]
+    format: RulesFormat,
+
+    /// Filter by rule category (unicode|ai-config|actions|event|supply-chain|hook|cve)
+    #[arg(long)]
+    category: Option<String>,
+
+    /// Filter by execution mode (offline|online)
+    #[arg(long)]
+    mode: Option<String>,
+}
+
+#[derive(Debug, Args)]
+struct BaselineArgs {
+    /// Path to the repository or file to baseline
+    #[arg(default_value = ".")]
+    path: PathBuf,
+
+    /// Write/append generated [[suppress]] entries directly to --output (or <PATH>/.aegis.toml)
+    #[arg(short, long)]
+    write: bool,
+
+    /// Policy file path to write/append when --write is set (defaults to <PATH>/.aegis.toml)
+    #[arg(short, long)]
+    output: Option<PathBuf>,
+
+    /// Minimum severity of findings to include in the baseline (default: low = all findings)
+    #[arg(long, value_enum, default_value_t = Severity::Low)]
+    min_severity: Severity,
+
+    /// Number of days until baseline suppressions expire (default: 90)
+    #[arg(long, default_value_t = 90)]
+    expires_days: u64,
+
+    /// Explicit YYYY-MM-DD (UTC) expiry date (overrides --expires-days)
+    #[arg(long)]
+    expires: Option<String>,
+
+    /// Reason recorded in each generated [[suppress]] entry
+    #[arg(
+        long,
+        default_value = "Pre-existing baseline finding; schedule remediation before expiry"
+    )]
+    reason: String,
+
+    /// Skip online CVE/KEV checks and baseline offline static findings only
+    #[arg(long)]
+    offline: bool,
+
+    /// Per-request network timeout in seconds
+    #[arg(long)]
+    timeout: Option<u64>,
+
+    /// Relative path prefixes to exclude from scanning (repeatable; merged with .aegis.toml)
+    #[arg(long)]
+    exclude: Vec<String>,
+
+    /// Path to an existing policy configuration file (defaults to <PATH>/.aegis.toml if present)
+    #[arg(long, conflicts_with = "no_config")]
+    config: Option<PathBuf>,
+
+    /// Ignore any existing .aegis.toml policy file when generating the baseline
+    #[arg(long)]
+    no_config: bool,
+}
+
 #[tokio::main]
 async fn main() -> ExitCode {
     let cli = Cli::parse();
@@ -277,6 +371,8 @@ async fn main() -> ExitCode {
         Command::Diff(args) => run_diff(args).await,
         Command::Event(args) => run_event(args),
         Command::Hook(args) => run_hook(args),
+        Command::Rules(args) => run_rules(args),
+        Command::Baseline(args) => run_baseline(args).await,
     }
 }
 
@@ -430,6 +526,7 @@ async fn run_scan(args: ScanArgs) -> ExitCode {
         &report,
         args.format,
         args.show_suppressed,
+        args.github_annotations,
         args.output.as_deref(),
         args.summary_file.as_deref(),
         "aegis-ci Repository Scan Summary",
@@ -620,6 +717,7 @@ async fn run_diff(args: DiffArgs) -> ExitCode {
         &report,
         args.format,
         args.show_suppressed,
+        args.github_annotations,
         args.output.as_deref(),
         args.summary_file.as_deref(),
         "aegis-ci PR Diff Scan Summary",
@@ -714,6 +812,7 @@ fn run_event(args: EventArgs) -> ExitCode {
         &report,
         args.format,
         args.show_suppressed,
+        args.github_annotations,
         args.output.as_deref(),
         args.summary_file.as_deref(),
         "aegis-ci PR/Issue Metadata Scan Summary",
@@ -776,10 +875,256 @@ fn run_hook(args: HookArgs) -> ExitCode {
     ExitCode::from(outcome.exit_code)
 }
 
+fn run_rules(args: RulesArgs) -> ExitCode {
+    let rules = filter_rules(args.category.as_deref(), args.mode.as_deref());
+    match args.format {
+        RulesFormat::Text => print!("{}", render_rules_table(&rules)),
+        RulesFormat::Json => match serde_json::to_string_pretty(&rules) {
+            Ok(json) => println!("{json}"),
+            Err(err) => {
+                eprintln!("aegis-ci error: failed to serialize rules: {err}");
+                return ExitCode::from(EXIT_ERROR);
+            }
+        },
+    }
+    ExitCode::from(EXIT_OK)
+}
+
+async fn run_baseline(args: BaselineArgs) -> ExitCode {
+    if args.reason.trim().is_empty() {
+        eprintln!("aegis-ci error: --reason must be non-empty");
+        return ExitCode::from(EXIT_ERROR);
+    }
+
+    let expires = match args.expires {
+        Some(raw) => {
+            if raw.trim().parse::<jiff::civil::Date>().is_err() {
+                eprintln!(
+                    "aegis-ci error: invalid --expires date '{}' (expected YYYY-MM-DD)",
+                    raw.trim()
+                );
+                return ExitCode::from(EXIT_ERROR);
+            }
+            raw.trim().to_string()
+        }
+        None => compute_expiry_date(args.expires_days),
+    };
+
+    let loaded_policy = match load_policy(&args.path, args.config.as_deref(), args.no_config) {
+        Ok(loaded) => loaded,
+        Err(err) => {
+            eprintln!("aegis-ci error: {err}");
+            return ExitCode::from(EXIT_ERROR);
+        }
+    };
+    let policy = loaded_policy
+        .as_ref()
+        .map(|(_, p)| p.clone())
+        .unwrap_or_default();
+
+    let recent_days = policy.scan.recent_days.unwrap_or(DEFAULT_RECENT_DAYS);
+    let epss_threshold = match resolve_epss_threshold(None, policy.scan.epss_threshold) {
+        Ok(v) => v,
+        Err(msg) => {
+            eprintln!("aegis-ci error: {msg}");
+            return ExitCode::from(EXIT_ERROR);
+        }
+    };
+    let timeout_secs = args
+        .timeout
+        .or(policy.scan.timeout)
+        .unwrap_or(DEFAULT_TIMEOUT_SECS);
+    let offline = args.offline || policy.scan.offline.unwrap_or(false);
+
+    let mut excludes = policy.scan.exclude.clone();
+    excludes.extend(args.exclude.iter().cloned());
+
+    let walk_opts = WalkOptions {
+        excludes,
+        ..WalkOptions::default()
+    };
+    let walk_result = match walk_repo(&args.path, &walk_opts) {
+        Ok(res) => res,
+        Err(err) => {
+            eprintln!("aegis-ci error: {err}");
+            return ExitCode::from(EXIT_ERROR);
+        }
+    };
+
+    let mut report = ScanReport::new(args.path.display().to_string(), walk_result.files.len());
+    report.warnings.extend(walk_result.warnings);
+
+    let run_online = !offline && has_inventory_files(&walk_result.files);
+    let files = walk_result.files;
+    if run_online {
+        let cve_config = CveConfig {
+            osv_base_url: env::var("AEGIS_OSV_URL")
+                .unwrap_or_else(|_| DEFAULT_OSV_BASE_URL.to_string()),
+            cisa_kev_url: env::var("AEGIS_KEV_URL")
+                .unwrap_or_else(|_| DEFAULT_CISA_KEV_URL.to_string()),
+            first_epss_url: resolve_epss_url(),
+            epss_threshold,
+            recent_days,
+            timeout: Duration::from_secs(timeout_secs),
+            ..CveConfig::default()
+        };
+        let client = build_http_client(cve_config.timeout).ok();
+        let local_handle = tokio::task::spawn_blocking(move || {
+            let offline = run_offline_checks(&files);
+            let inv = extract_inventory(&files);
+            (offline, inv)
+        });
+        let kev_future = async {
+            match &client {
+                Some(c) => fetch_cisa_kev(c, &cve_config.cisa_kev_url).await,
+                None => Err("HTTP client unavailable".to_string()),
+            }
+        };
+        let (local_join, kev_res) = tokio::join!(local_handle, kev_future);
+        let ((offline_findings, offline_warnings), inventory) = match local_join {
+            Ok(res) => res,
+            Err(err) => {
+                eprintln!("aegis-ci error: local scan task failed: {err}");
+                return ExitCode::from(EXIT_ERROR);
+            }
+        };
+        report.findings.extend(offline_findings);
+        report.warnings.extend(offline_warnings);
+        report.findings.extend(inventory.findings);
+        report.warnings.extend(inventory.warnings);
+
+        let kev = match kev_res {
+            Ok(catalog) => catalog,
+            Err(err) => {
+                report
+                    .warnings
+                    .push(format!("{err}; continuing without CISA KEV enrichment"));
+                KevCatalog::default()
+            }
+        };
+        if let Some(c) = &client
+            && !inventory.components.is_empty()
+        {
+            let cve_res = audit_components(c, &inventory.components, &kev, &cve_config).await;
+            report.findings.extend(cve_res.findings);
+            report.warnings.extend(cve_res.warnings);
+        }
+    } else {
+        let (offline_findings, offline_warnings) = run_offline_checks(&files);
+        report.findings.extend(offline_findings);
+        report.warnings.extend(offline_warnings);
+        let inventory = extract_inventory(&files);
+        report.findings.extend(inventory.findings);
+        report.warnings.extend(inventory.warnings);
+    }
+
+    if loaded_policy.is_some() {
+        apply_policy_to_report(&policy, &mut report, true);
+    }
+    report.sort_findings();
+
+    for warning in &report.warnings {
+        eprintln!("aegis-ci warning: {warning}");
+    }
+
+    let eligible: Vec<_> = report
+        .findings
+        .iter()
+        .filter(|f| f.severity >= args.min_severity)
+        .cloned()
+        .collect();
+
+    if eligible.is_empty() {
+        eprintln!(
+            "aegis-ci baseline: 0 unsuppressed findings at or above {}; nothing to add.",
+            args.min_severity
+        );
+        return ExitCode::from(EXIT_OK);
+    }
+
+    let target_file = args.output.clone().unwrap_or_else(|| {
+        let base_dir = if args.path.is_dir() {
+            args.path.as_path()
+        } else {
+            args.path.parent().unwrap_or_else(|| Path::new("."))
+        };
+        base_dir.join(DEFAULT_POLICY_FILENAME)
+    });
+    let file_exists = args.write && target_file.exists();
+
+    let (snippet, count, baseline_warnings) =
+        generate_baseline_toml(&eligible, args.reason.trim(), &expires, !file_exists);
+
+    for w in baseline_warnings {
+        eprintln!("aegis-ci warning: {w}");
+    }
+
+    if args.write {
+        if let Some(parent) = target_file.parent()
+            && !parent.as_os_str().is_empty()
+            && let Err(err) = fs::create_dir_all(parent)
+        {
+            eprintln!(
+                "aegis-ci error: failed to create directory {}: {err}",
+                parent.display()
+            );
+            return ExitCode::from(EXIT_ERROR);
+        }
+
+        if file_exists {
+            let mut f = match OpenOptions::new().append(true).open(&target_file) {
+                Ok(file) => file,
+                Err(err) => {
+                    eprintln!(
+                        "aegis-ci error: failed to open {} for append: {err}",
+                        target_file.display()
+                    );
+                    return ExitCode::from(EXIT_ERROR);
+                }
+            };
+            if let Err(err) = f.write_all(snippet.as_bytes()) {
+                eprintln!(
+                    "aegis-ci error: failed to append baseline to {}: {err}",
+                    target_file.display()
+                );
+                return ExitCode::from(EXIT_ERROR);
+            }
+        } else if let Err(err) = fs::write(&target_file, &snippet) {
+            eprintln!(
+                "aegis-ci error: failed to write {}: {err}",
+                target_file.display()
+            );
+            return ExitCode::from(EXIT_ERROR);
+        }
+
+        if let Err(err) = Policy::load_file(&target_file) {
+            eprintln!(
+                "aegis-ci error: generated policy {} failed validation: {err}",
+                target_file.display()
+            );
+            return ExitCode::from(EXIT_ERROR);
+        }
+
+        eprintln!(
+            "aegis-ci baseline: wrote {count} expiring suppression(s) (expires {expires}) to {}",
+            target_file.display()
+        );
+    } else {
+        print!("{snippet}");
+        eprintln!(
+            "aegis-ci baseline: generated {count} expiring suppression(s) (expires {expires}). Re-run with --write to save to {}.",
+            target_file.display()
+        );
+    }
+
+    ExitCode::from(EXIT_OK)
+}
+
 fn emit_report(
     report: &ScanReport,
     format: OutputFormat,
     show_suppressed: bool,
+    github_annotations: bool,
     output: Option<&Path>,
     summary_file: Option<&Path>,
     summary_heading: &str,
@@ -832,6 +1177,17 @@ fn emit_report(
         }
     } else {
         print!("{rendered}");
+    }
+
+    if github_annotations && format != OutputFormat::Github {
+        let annotations = report.render_github_annotations();
+        if !annotations.is_empty() {
+            if output.is_some() || format == OutputFormat::Text {
+                print!("{annotations}");
+            } else {
+                eprint!("{annotations}");
+            }
+        }
     }
 
     if let Some(summary_path) = summary_file {

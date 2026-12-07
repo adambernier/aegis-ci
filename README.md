@@ -68,7 +68,7 @@ See [SECURITY.md](./SECURITY.md) for our vulnerability reporting policy and scop
 | **AI Agent Config & MCP Hygiene** | Offline | Instruction overrides (`Critical`), hidden HTML-comment directives (`Critical`), zero-click Markdown/HTML image data exfiltration (`Critical`), piped/base64 shell & credential exfiltration (`Critical`), risky Claude permission bypasses (`High`), and unsafe MCP definitions (raw shell wrappers, unpinned `npx`/`uvx`/`pnpx`/`bunx`/`pipx` runners, overly broad `/` / `~` / `~/.ssh` mounts, insecure/tunnel URLs, hardcoded secrets) across `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `SKILL.md`, `.cursor/`, `.windsurf/`, `.clinerules`, `.claude/`, `.codex/`, `.gemini/`, `.github/agents/`, and `.mcp.json`. |
 | **PR & Issue Metadata Guard (`event`)** | Offline | Prompt-injection overrides, hidden HTML/Markdown review-hijack comments, zero-click Markdown image exfiltration, credential/base64 exfiltration, and hidden Unicode payloads across GitHub PR titles/bodies/branch names, issues, reviews, comments, discussions, or `--stdin`. |
 | **GitHub Actions Workflow Security** | Offline | Script injection (`${{ github.event.* }}` / `${{ github.head_ref }}` in `run:` or `actions/github-script`, `Critical`), `pull_request_target` PR-head checkouts ("Pwn Request", `Critical`), `permissions: write-all` or high-risk write scopes on untrusted triggers (`High`), and unpinned action refs (`Medium`/`High`). |
-| **Supply-Chain & Registry Guard** | Offline + Diff-Only Online | Risky install/build hooks in `package.json`, Rust `build.rs`, and Python `setup.py`; `.vscode/tasks.json` (`"runOn": "folderOpen"`) and `.devcontainer/devcontainer.json` payloads; lockfile tampering (`--extra-index-url` in `requirements*.txt`, unexpected/HTTP `resolved` hosts in `package-lock.json`, insecure `http://`/`git://` sources in `Cargo.toml`/`Cargo.lock`); plus diff-only npm/PyPI/crates.io package-age checks (`< 14 days`, `Medium`) to catch AI slopsquatting before `MAL-*` advisories exist. |
+| **Supply-Chain & Registry Guard** | Offline + Diff-Only Online | Risky install/build hooks in `package.json`, Rust `build.rs`, and Python `setup.py`; `.vscode/tasks.json` (`"runOn": "folderOpen"`) and `.devcontainer/devcontainer.json` payloads; `Dockerfile`/`Containerfile` security (`RUN curl \| sh`, plaintext `ADD http://`, unpinned `:latest`/untagged `FROM`, hardcoded `ENV`/`ARG` secrets); lockfile tampering (`--extra-index-url` in `requirements*.txt`, unexpected/HTTP hosts in `package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `uv.lock`, and `poetry.lock`, insecure `http://`/`git://` sources in `Cargo.toml`/`Cargo.lock`); plus diff-only npm/PyPI/crates.io package-age checks (`< 14 days`, `Medium`) to catch AI slopsquatting before `MAL-*` advisories exist. |
 | **Recent & Exploited CVE / Malware Audit** | Online (skippable via `--offline`) | Known vulnerabilities and active supply-chain malware across Rust, JS/TS, Python, Go, and GitHub Actions workflows via OSV (`querybatch` + `/v1/vulns/{id}` hydration), elevating OpenSSF Malicious Packages (`MAL-*` -> **`MALWARE`**, `Critical`), **CISA KEV** (`KEV`, `Critical`), **FIRST EPSS** (`EPSS`, `High+` at `>= 50%` probability), and **`RECENT`** 1-day urgency tags (`High+`) plus earliest fixed versions. |
 
 ### Supported Ecosystems & Configs
@@ -76,7 +76,7 @@ See [SECURITY.md](./SECURITY.md) for our vulnerability reporting policy and scop
 - **JavaScript / TypeScript:** `package.json`, `package-lock.json` (v1–v3), `pnpm-lock.yaml` (v6 & v9), `yarn.lock` (v1 & Berry v2+)
 - **Python:** `uv.lock`, `poetry.lock`, `requirements*.txt`, `setup.py`
 - **Go:** `go.mod` (primary, including `replace` directives; `go.sum` fallback when no sibling `go.mod` is present)
-- **IDE / DevContainers:** `.vscode/tasks.json`, `.devcontainer/devcontainer.json` (JSONC supported)
+- **IDE / Containers:** `.vscode/tasks.json`, `.devcontainer/devcontainer.json` (JSONC supported), `Dockerfile*` / `Containerfile*`
 - **GitHub Actions:** `.github/workflows/*.{yml,yaml}` (OSV lookup + script injection, `pull_request_target` checkouts, dangerous permissions, and unpinned mutable tag `Medium` / floating branch `High` warnings)
 
 ---
@@ -131,7 +131,8 @@ repos:
 
 ```bash
 aegis-ci scan [PATH] \
-  --format text|json|sarif \
+  --format text|json|sarif|github \
+  --github-annotations \
   --output aegis-ci.sarif \
   --summary-file "$GITHUB_STEP_SUMMARY" \
   --fail-on high \
@@ -157,6 +158,12 @@ echo "PR body text" | aegis-ci event --stdin --label "pr#42/body"
 
 # Run as a local AI coding agent lifecycle hook (Claude Code, Gemini CLI, Cursor)
 aegis-ci hook claude [--fail-on high] [--warn-only] [--config ~/.config/aegis-ci/policy.toml]
+
+# Inspect all built-in rules, severities, and modes (offline/online)
+aegis-ci rules [--format text|json] [--category supply-chain] [--mode offline]
+
+# Generate expiring [[suppress]] entries in .aegis.toml for pre-existing findings
+aegis-ci baseline [PATH] [--expires-days 90] [--offline] [--write]
 ```
 
 ### AI Coding Agent Hooks (Claude Code, Gemini CLI & Cursor)
@@ -202,7 +209,7 @@ Suppressed findings are excluded from exit-code gating, remain auditable in JSON
 
 ## GitHub Actions Usage
 
-`action.yml` is a fast **composite action** that downloads the matching prebuilt static release binary (resolving the exact version from the action ref or pinned commit's `Cargo.toml`, verifying its SHA-256 checksum and SLSA build provenance attestation, and falling back to `cargo build --release` when `version: source` or pre-release), appends a Markdown findings table to `$GITHUB_STEP_SUMMARY` (`step-summary: true`, so fork PRs see findings even without `security-events: write`), and uploads SARIF before enforcing the exit code so findings always appear in the GitHub Security tab.
+`action.yml` is a fast **composite action** that downloads the matching prebuilt static release binary (resolving the exact version from the action ref or pinned commit's `Cargo.toml`, verifying its SHA-256 checksum and SLSA build provenance attestation, and falling back to `cargo build --release` when `version: source` or pre-release), emits inline GitHub PR workflow annotations (`annotations: true`, working even on public fork PRs without `security-events: write`), appends a Markdown findings table to `$GITHUB_STEP_SUMMARY` (`step-summary: true`), and uploads SARIF before enforcing the exit code so findings always appear in the GitHub Security tab.
 
 By default (`scan-mode: auto`, `scan-event: auto`, `scan-repo: auto`):
 - On **`pull_request`**: runs **diff-only mode** (`aegis-ci diff --policy-from-base`) with zero legacy backlog noise **and** scans the PR title, body, and branch name for prompt injections / hidden Unicode.
@@ -266,4 +273,4 @@ jobs:
 
 ## Roadmap
 
-See [PLAN.md](./PLAN.md) and [docs/DISTRIBUTION.md](./docs/DISTRIBUTION.md) for the full architecture and v0.6 roadmap (inline GitHub workflow annotations, `aegis-ci init`/`baseline`/`rules`, expanded lockfile/Dockerfile coverage, and offline OSV advisory bundles).
+See [PLAN.md](./PLAN.md) and [docs/DISTRIBUTION.md](./docs/DISTRIBUTION.md) for the full architecture and roadmap (`aegis-ci init`, Ruby `Gemfile.lock` / PHP `composer.lock` OSV parsers, calibration corpus, and offline OSV advisory bundles).

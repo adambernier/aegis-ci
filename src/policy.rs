@@ -1,11 +1,11 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use jiff::Timestamp;
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
-use serde::Deserialize;
+use jiff::{SignedDuration, Timestamp};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use thiserror::Error;
 
@@ -15,42 +15,296 @@ use crate::walk::matches_path_prefix;
 pub const DEFAULT_POLICY_FILENAME: &str = ".aegis.toml";
 pub const SUPPORTED_POLICY_VERSION: u32 = 1;
 
-const KNOWN_STATIC_RULES: &[&str] = &[
-    "unicode/bidi-override",
-    "unicode/tag-block",
-    "unicode/variation-selector-stego",
-    "unicode/zero-width",
-    "unicode/mixed-script-homoglyph",
-    "ai-config/instruction-override",
-    "ai-config/shell-exfiltration",
-    "ai-config/hidden-comment-directive",
-    "ai-config/markdown-exfiltration",
-    "ai-config/mcp-shell-wrapper",
-    "ai-config/mcp-unpinned-runner",
-    "ai-config/mcp-overbroad-mount",
-    "ai-config/mcp-insecure-url",
-    "ai-config/mcp-hardcoded-secret",
-    "ai-config/unsafe-agent-permissions",
-    "actions/unpinned-tag",
-    "actions/unpinned-branch",
-    "actions/script-injection",
-    "actions/pull-request-target-checkout",
-    "actions/dangerous-permissions",
-    "event/instruction-override",
-    "event/hidden-comment-directive",
-    "event/markdown-exfiltration",
-    "event/shell-exfiltration",
-    "supply-chain/vscode-auto-task",
-    "supply-chain/devcontainer-hook",
-    "supply-chain/package-install-hook",
-    "supply-chain/build-script-exec",
-    "supply-chain/python-setup-hook",
-    "supply-chain/python-extra-index-url",
-    "supply-chain/lockfile-unexpected-registry",
-    "supply-chain/cargo-insecure-source",
-    "supply-chain/new-package-age",
-    "hook/shell-exfiltration",
-    "hook/obfuscated-exec",
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct RuleMeta {
+    pub id: &'static str,
+    pub category: &'static str,
+    pub default_severity: &'static str,
+    pub mode: &'static str,
+    pub description: &'static str,
+}
+
+pub const BUILTIN_RULES: &[RuleMeta] = &[
+    RuleMeta {
+        id: "unicode/bidi-override",
+        category: "unicode",
+        default_severity: "high",
+        mode: "offline",
+        description: "Trojan Source bidirectional (BiDi) override/isolate control characters",
+    },
+    RuleMeta {
+        id: "unicode/tag-block",
+        category: "unicode",
+        default_severity: "critical",
+        mode: "offline",
+        description: "Invisible Unicode Tag-block (U+E0000-U+E007F) smuggled ASCII payload",
+    },
+    RuleMeta {
+        id: "unicode/variation-selector-stego",
+        category: "unicode",
+        default_severity: "critical",
+        mode: "offline",
+        description: "Variation-selector (VS1..VS256) byte steganography payload",
+    },
+    RuleMeta {
+        id: "unicode/zero-width",
+        category: "unicode",
+        default_severity: "medium",
+        mode: "offline",
+        description: "Suspicious isolated zero-width or mid-file BOM format characters",
+    },
+    RuleMeta {
+        id: "unicode/mixed-script-homoglyph",
+        category: "unicode",
+        default_severity: "high",
+        mode: "offline",
+        description: "Mixed Latin + Cyrillic/Greek homoglyph spoofing in identifiers or hostnames",
+    },
+    RuleMeta {
+        id: "ai-config/instruction-override",
+        category: "ai-config",
+        default_severity: "critical",
+        mode: "offline",
+        description: "Prompt-injection instruction override or concealment directive in AI config",
+    },
+    RuleMeta {
+        id: "ai-config/shell-exfiltration",
+        category: "ai-config",
+        default_severity: "critical",
+        mode: "offline",
+        description: "Piped remote script execution, base64 decode-to-shell, or credential exfiltration in AI config",
+    },
+    RuleMeta {
+        id: "ai-config/hidden-comment-directive",
+        category: "ai-config",
+        default_severity: "critical",
+        mode: "offline",
+        description: "Agent-targeting instruction or shell payload hidden inside HTML comments",
+    },
+    RuleMeta {
+        id: "ai-config/markdown-exfiltration",
+        category: "ai-config",
+        default_severity: "critical",
+        mode: "offline",
+        description: "Zero-click Markdown/HTML image beacon exfiltrating secrets or env placeholders",
+    },
+    RuleMeta {
+        id: "ai-config/mcp-shell-wrapper",
+        category: "ai-config",
+        default_severity: "high",
+        mode: "offline",
+        description: "MCP server launches raw shell wrapper (sh/bash/cmd/powershell -c)",
+    },
+    RuleMeta {
+        id: "ai-config/mcp-unpinned-runner",
+        category: "ai-config",
+        default_severity: "high",
+        mode: "offline",
+        description: "MCP server executes unpinned npx/uvx/pnpx/bunx/pipx package",
+    },
+    RuleMeta {
+        id: "ai-config/mcp-overbroad-mount",
+        category: "ai-config",
+        default_severity: "high",
+        mode: "offline",
+        description: "MCP server mounts sensitive host root or credential directory (/, ~, ~/.ssh, ~/.aws)",
+    },
+    RuleMeta {
+        id: "ai-config/mcp-insecure-url",
+        category: "ai-config",
+        default_severity: "high",
+        mode: "offline",
+        description: "Plaintext remote http:// or ephemeral tunnel URL in MCP server config",
+    },
+    RuleMeta {
+        id: "ai-config/mcp-hardcoded-secret",
+        category: "ai-config",
+        default_severity: "medium",
+        mode: "offline",
+        description: "Literal credential value committed inside MCP server env map",
+    },
+    RuleMeta {
+        id: "ai-config/unsafe-agent-permissions",
+        category: "ai-config",
+        default_severity: "high",
+        mode: "offline",
+        description: "Committed agent settings disable permission prompts or auto-allow Bash(*)",
+    },
+    RuleMeta {
+        id: "actions/unpinned-tag",
+        category: "actions",
+        default_severity: "medium",
+        mode: "offline",
+        description: "GitHub Action pinned to mutable semver tag instead of 40-char commit SHA",
+    },
+    RuleMeta {
+        id: "actions/unpinned-branch",
+        category: "actions",
+        default_severity: "high",
+        mode: "offline",
+        description: "GitHub Action pinned to floating branch ref (@main/@master/@HEAD)",
+    },
+    RuleMeta {
+        id: "actions/script-injection",
+        category: "actions",
+        default_severity: "critical",
+        mode: "offline",
+        description: "Untrusted ${{ github.event.* }} / head_ref interpolated inside run: or github-script",
+    },
+    RuleMeta {
+        id: "actions/pull-request-target-checkout",
+        category: "actions",
+        default_severity: "critical",
+        mode: "offline",
+        description: "pull_request_target workflow checks out untrusted PR head (Pwn Request)",
+    },
+    RuleMeta {
+        id: "actions/dangerous-permissions",
+        category: "actions",
+        default_severity: "high",
+        mode: "offline",
+        description: "permissions: write-all or sensitive write scopes on untrusted triggers",
+    },
+    RuleMeta {
+        id: "event/instruction-override",
+        category: "event",
+        default_severity: "critical",
+        mode: "offline",
+        description: "Prompt-injection instruction override in PR, issue, comment, or tool output",
+    },
+    RuleMeta {
+        id: "event/hidden-comment-directive",
+        category: "event",
+        default_severity: "critical",
+        mode: "offline",
+        description: "Review-hijack or agent directive hidden in HTML/Markdown comments",
+    },
+    RuleMeta {
+        id: "event/markdown-exfiltration",
+        category: "event",
+        default_severity: "critical",
+        mode: "offline",
+        description: "Zero-click Markdown/HTML image data exfiltration beacon in metadata",
+    },
+    RuleMeta {
+        id: "event/shell-exfiltration",
+        category: "event",
+        default_severity: "critical",
+        mode: "offline",
+        description: "Obfuscated shell/credential exfiltration payload in PR/issue metadata or branch name",
+    },
+    RuleMeta {
+        id: "supply-chain/vscode-auto-task",
+        category: "supply-chain",
+        default_severity: "high",
+        mode: "offline",
+        description: "Auto-executing .vscode/tasks.json task (runOn: folderOpen)",
+    },
+    RuleMeta {
+        id: "supply-chain/devcontainer-hook",
+        category: "supply-chain",
+        default_severity: "high",
+        mode: "offline",
+        description: "Suspicious shell/remote payload in .devcontainer.json lifecycle command",
+    },
+    RuleMeta {
+        id: "supply-chain/package-install-hook",
+        category: "supply-chain",
+        default_severity: "high",
+        mode: "offline",
+        description: "Suspicious network or shell payload in package.json install/prepare script",
+    },
+    RuleMeta {
+        id: "supply-chain/build-script-exec",
+        category: "supply-chain",
+        default_severity: "high",
+        mode: "offline",
+        description: "Suspicious network or command execution in Rust build.rs",
+    },
+    RuleMeta {
+        id: "supply-chain/python-setup-hook",
+        category: "supply-chain",
+        default_severity: "high",
+        mode: "offline",
+        description: "Suspicious network or subprocess execution in Python setup.py",
+    },
+    RuleMeta {
+        id: "supply-chain/python-extra-index-url",
+        category: "supply-chain",
+        default_severity: "high",
+        mode: "offline",
+        description: "--extra-index-url or plaintext http:// index URL in requirements*.txt",
+    },
+    RuleMeta {
+        id: "supply-chain/lockfile-unexpected-registry",
+        category: "supply-chain",
+        default_severity: "high",
+        mode: "offline",
+        description: "Unexpected non-registry host or plaintext http:// package URL in JS/Python lockfiles",
+    },
+    RuleMeta {
+        id: "supply-chain/cargo-insecure-source",
+        category: "supply-chain",
+        default_severity: "high",
+        mode: "offline",
+        description: "Unencrypted http:// or git:// dependency source in Cargo.toml or Cargo.lock",
+    },
+    RuleMeta {
+        id: "supply-chain/dockerfile-shell-exec",
+        category: "supply-chain",
+        default_severity: "critical",
+        mode: "offline",
+        description: "Piped remote script execution (curl/wget | sh) or reverse shell in Dockerfile RUN",
+    },
+    RuleMeta {
+        id: "supply-chain/dockerfile-insecure-add",
+        category: "supply-chain",
+        default_severity: "high",
+        mode: "offline",
+        description: "Unencrypted plaintext http:// URL in Dockerfile ADD instruction",
+    },
+    RuleMeta {
+        id: "supply-chain/dockerfile-unpinned-latest",
+        category: "supply-chain",
+        default_severity: "medium",
+        mode: "offline",
+        description: "Unpinned :latest or untagged base image in Dockerfile FROM instruction",
+    },
+    RuleMeta {
+        id: "supply-chain/dockerfile-hardcoded-secret",
+        category: "supply-chain",
+        default_severity: "high",
+        mode: "offline",
+        description: "Hardcoded secret or token literal in Dockerfile ENV or ARG instruction",
+    },
+    RuleMeta {
+        id: "supply-chain/new-package-age",
+        category: "supply-chain",
+        default_severity: "medium",
+        mode: "online",
+        description: "Brand-new npm/PyPI/crates.io package (<14 days old) added in git diff (AI slopsquatting)",
+    },
+    RuleMeta {
+        id: "hook/shell-exfiltration",
+        category: "hook",
+        default_severity: "critical",
+        mode: "offline",
+        description: "Piped remote script execution or credential exfiltration in AI agent shell hook",
+    },
+    RuleMeta {
+        id: "hook/obfuscated-exec",
+        category: "hook",
+        default_severity: "high",
+        mode: "offline",
+        description: "Obfuscated inline node -e / python -c payload in AI agent shell hook",
+    },
+    RuleMeta {
+        id: "cve/<ADVISORY-ID>",
+        category: "cve",
+        default_severity: "varies",
+        mode: "online",
+        description: "OSV vulnerability & OpenSSF MAL-* malware audit enriched with CISA KEV, FIRST EPSS, and RECENT tags",
+    },
 ];
 
 #[derive(Debug, Error)]
@@ -454,7 +708,172 @@ fn parse_strict_iso_date(raw: &str) -> Option<Date> {
 }
 
 fn is_known_rule_id(rule_id: &str) -> bool {
-    KNOWN_STATIC_RULES.contains(&rule_id) || rule_id.starts_with("cve/")
+    BUILTIN_RULES
+        .iter()
+        .any(|r| r.id == rule_id && r.id != "cve/<ADVISORY-ID>")
+        || rule_id.starts_with("cve/")
+}
+
+/// Filter built-in rule metadata by optional category and/or mode (`offline` | `online`).
+pub fn filter_rules(category: Option<&str>, mode: Option<&str>) -> Vec<&'static RuleMeta> {
+    BUILTIN_RULES
+        .iter()
+        .filter(|r| {
+            category
+                .map(|c| r.category.eq_ignore_ascii_case(c))
+                .unwrap_or(true)
+        })
+        .filter(|r| mode.map(|m| r.mode.eq_ignore_ascii_case(m)).unwrap_or(true))
+        .collect()
+}
+
+/// Render filtered built-in rules as an aligned CLI table.
+pub fn render_rules_table(rules: &[&RuleMeta]) -> String {
+    if rules.is_empty() {
+        return "No matching rules.\n".to_string();
+    }
+
+    let id_w = rules.iter().map(|r| r.id.len()).max().unwrap_or(7).max(7);
+    let cat_w = rules
+        .iter()
+        .map(|r| r.category.len())
+        .max()
+        .unwrap_or(8)
+        .max(8);
+    let sev_w = 8usize;
+    let mode_w = 7usize;
+
+    let mut out = format!(
+        "{:<id_w$}  {:<cat_w$}  {:<sev_w$}  {:<mode_w$}  DESCRIPTION\n",
+        "RULE ID", "CATEGORY", "SEVERITY", "MODE"
+    );
+    out.push_str(&format!(
+        "{:-<id_w$}  {:-<cat_w$}  {:-<sev_w$}  {:-<mode_w$}  {:-<40}\n",
+        "", "", "", "", ""
+    ));
+    for r in rules {
+        out.push_str(&format!(
+            "{:<id_w$}  {:<cat_w$}  {:<sev_w$}  {:<mode_w$}  {}\n",
+            r.id, r.category, r.default_severity, r.mode, r.description
+        ));
+    }
+    out
+}
+
+/// Compute a UTC `YYYY-MM-DD` expiry date `days_from_now` days in the future.
+pub fn compute_expiry_date(days_from_now: u64) -> String {
+    let clamped_days = days_from_now.min(3650) as i64;
+    let future = Timestamp::now()
+        .checked_add(SignedDuration::from_hours(clamped_days * 24))
+        .unwrap_or_else(|_| Timestamp::now());
+    future.to_zoned(TimeZone::UTC).date().to_string()
+}
+
+/// Generate deduplicated, expiring `[[suppress]]` TOML blocks for active findings.
+///
+/// Returns `(rendered_toml, unique_entry_count, warnings)`.
+pub fn generate_baseline_toml(
+    findings: &[Finding],
+    reason: &str,
+    expires: &str,
+    include_header: bool,
+) -> (String, usize, Vec<String>) {
+    type BaselineKey = (String, Option<String>, Option<String>, Option<String>);
+
+    let mut warnings = Vec::new();
+    let mut seen: BTreeSet<BaselineKey> = BTreeSet::new();
+    let mut entries = Vec::new();
+
+    for f in findings {
+        if f.urgency.contains(&Urgency::Malware) {
+            warnings.push(format!(
+                "baseline includes active MALWARE finding {} at {} — review and remove immediately rather than suppressing",
+                f.rule_id, f.path
+            ));
+        }
+        if f.urgency.contains(&Urgency::Kev) {
+            warnings.push(format!(
+                "baseline includes actively exploited CISA KEV finding {} at {} — prioritize patching",
+                f.rule_id, f.path
+            ));
+        }
+
+        let (id, path, package, ecosystem) = if f.check == CheckKind::Cve {
+            let pkg = f
+                .details
+                .as_ref()
+                .and_then(|d| d.get("package"))
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            let eco = f
+                .details
+                .as_ref()
+                .and_then(|d| d.get("ecosystem"))
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            let primary_id = f
+                .details
+                .as_ref()
+                .and_then(|d| d.get("primary_id"))
+                .and_then(Value::as_str)
+                .map(str::to_string)
+                .unwrap_or_else(|| f.rule_id.clone());
+            (primary_id, None, pkg, eco)
+        } else {
+            let normalized_path = f.path.trim_start_matches("./").replace('\\', "/");
+            let p = if normalized_path.is_empty() {
+                None
+            } else {
+                Some(normalized_path)
+            };
+            (f.rule_id.clone(), p, None, None)
+        };
+
+        let key = (id.clone(), path.clone(), package.clone(), ecosystem.clone());
+        if seen.insert(key) {
+            entries.push((id, path, package, ecosystem));
+        }
+    }
+
+    let mut out = String::new();
+    if include_header {
+        out.push_str("# Generated by `aegis-ci baseline`\nversion = 1\n");
+    }
+
+    let escaped_reason = escape_toml_basic_string(reason);
+    let escaped_expires = escape_toml_basic_string(expires);
+
+    for (id, path, package, ecosystem) in &entries {
+        out.push_str("\n[[suppress]]\n");
+        out.push_str(&format!("id = \"{}\"\n", escape_toml_basic_string(id)));
+        if let Some(p) = path {
+            out.push_str(&format!("path = \"{}\"\n", escape_toml_basic_string(p)));
+        }
+        if let Some(pkg) = package {
+            out.push_str(&format!(
+                "package = \"{}\"\n",
+                escape_toml_basic_string(pkg)
+            ));
+        }
+        if let Some(eco) = ecosystem {
+            out.push_str(&format!(
+                "ecosystem = \"{}\"\n",
+                escape_toml_basic_string(eco)
+            ));
+        }
+        out.push_str(&format!("reason = \"{escaped_reason}\"\n"));
+        out.push_str(&format!("expires = \"{escaped_expires}\"\n"));
+    }
+
+    (out, entries.len(), warnings)
+}
+
+fn escape_toml_basic_string(s: &str) -> String {
+    s.replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('\n', "\\n")
+        .replace('\r', "\\r")
+        .replace('\t', "\\t")
 }
 
 fn strip_cve_prefix(raw: &str) -> &str {

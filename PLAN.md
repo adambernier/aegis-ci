@@ -176,10 +176,10 @@ Ordered to remove day-1 adoption friction on existing repositories first, then e
 Ordered by leverage for real-world adoption, zero-friction onboarding, and expanded polyglot coverage:
 
 1. **Zero-Friction Adoption & Inline PR UX**
-   - **GitHub Workflow Annotations (`--format github` / `action.yml`):** Emit native `::error file=...,line=...::` / `::warning ...::` annotations directly on PR diff lines so findings appear inline even on public fork PRs where `security-events: write` (SARIF upload) is unavailable.
-   - **`aegis-ci init`:** Scaffold a tailored `.github/workflows/aegis-ci.yml`, starter `.aegis.toml`, and optional `.pre-commit-config.yaml` hook snippet in one command.
-   - **`aegis-ci baseline`:** Generate expiring `[[suppress]]` entries in `.aegis.toml` for pre-existing findings so mature repositories can adopt full `aegis-ci scan` on day 1 without hand-writing suppressions.
-   - **`aegis-ci rules`:** Print a built-in reference table of every rule ID, default severity, check category, and mode (`offline` / `online`) to simplify `.aegis.toml` customization.
+   - **[x] GitHub Workflow Annotations (`--format github` / `--github-annotations` / `action.yml`):** Emits native `::error file=...,line=...::` / `::warning ...::` / `::notice ...::` annotations directly on PR diff lines (enabled by default via `annotations: true` in `action.yml`, working even on public fork PRs where `security-events: write` is unavailable).
+   - **[x] `aegis-ci baseline`:** Generates deduplicated, expiring `[[suppress]]` entries (`--expires-days 90` default, `--write` to create/append `.aegis.toml`) for pre-existing findings with `MALWARE`/`KEV` warnings so mature repositories can adopt full `aegis-ci scan` on day 1.
+   - **[x] `aegis-ci rules`:** Prints a built-in reference table (or `--format json`, filterable by `--category` and `--mode`) of every rule ID, default severity, category, and mode (`offline` / `online`).
+   - **[ ] `aegis-ci init`:** Scaffold a tailored `.github/workflows/aegis-ci.yml`, starter `.aegis.toml`, and optional `.pre-commit-config.yaml` hook snippet in one command.
 2. **Release, Trust & Multi-Channel Distribution** *(see [docs/DISTRIBUTION.md](./docs/DISTRIBUTION.md))*
    - **[x] Trust & Provenance Hardening:** Visual trust-boundary diagram & security/privacy model in `README.md`, SHA-pinned version resolution in `action.yml` (reads pinned commit's `Cargo.toml` instead of drifting to `latest`), SLSA build provenance attestations (`actions/attest-build-provenance`) in `release.yml`, and automatic `gh attestation verify` (`verify-attestation: auto`).
    - **[x] `crates.io` + `cargo-binstall` + OIDC Trusted Publishing:** Added `[package.metadata.binstall]` to `Cargo.toml`, wired automated OIDC `crates-io` publishing (`id-token: write` + `rust-lang/crates-io-auth-action`) into `.github/workflows/release.yml`, and published `aegis-ci` to `crates.io` with Trusted Publishing enabled.
@@ -187,8 +187,8 @@ Ordered by leverage for real-world adoption, zero-friction onboarding, and expan
    - **[x] Homebrew Tap (`brew install adambernier/tap/aegis-ci`):** Added automated `homebrew` formula-update job (`Formula/aegis-ci.rb` for macOS/Linux x64+ARM64 with SHA-256 verification) to `.github/workflows/release.yml` and setup docs in `RELEASING.md`.
    - **[x] AI Coding Agent Lifecycle Hooks (`aegis-ci hook claude|gemini|cursor`):** Added 100% offline, anti-tampering native hook engine (`src/hook.rs`, `tests/hook.rs`) supporting `SessionStart`, `PreToolUse`/`BeforeTool`/`beforeShellExecution`/`beforeReadFile` (`exit 2` hard-block or `--warn-only`), `PostToolUse`/`AfterTool`/`afterMCPExecution`, and `UserPromptSubmit`, plus copy-paste global config recipes in [docs/AGENT_HOOKS.md](./docs/AGENT_HOOKS.md).
 3. **False-Positive Hardening & Polyglot Supply-Chain Depth**
-   - **Extended Lockfile Tampering:** Extend `supply-chain/lockfile-unexpected-registry` from `package-lock.json` to `pnpm-lock.yaml`, `yarn.lock`, `uv.lock`, and `poetry.lock`.
-   - **Container & Additional Ecosystem Coverage:** Add `Dockerfile` supply-chain checks (`curl | sh`, unpinned `:latest` base images, hardcoded secrets in `ENV`/`ARG`) and OSV lockfile parsers for `Gemfile.lock` (Ruby) and `composer.lock` (PHP).
-   - **Real-World Calibration Corpus:** Benchmark scan latency and false-positive rate across popular open-source Rust, JS/TS, Python, and Go repositories to keep noise near zero.
+   - **[x] Extended Lockfile Tampering:** Extended `supply-chain/lockfile-unexpected-registry` from `package-lock.json` to `pnpm-lock.yaml`, `yarn.lock` (v1 & Berry), `uv.lock`, and `poetry.lock`.
+   - **[x] `Dockerfile` Supply-Chain Checks:** Added `supply-chain/dockerfile-shell-exec`, `supply-chain/dockerfile-insecure-add`, `supply-chain/dockerfile-unpinned-latest`, and `supply-chain/dockerfile-hardcoded-secret` across `Dockerfile*` and `Containerfile*`.
+   - **[ ] Additional Ecosystem Parsers & Calibration Corpus:** Add OSV lockfile parsers for `Gemfile.lock` (Ruby) and `composer.lock` (PHP) and benchmark scan latency and false-positive rate across popular open-source repositories.
 4. **Air-Gapped / Offline OSV Cache (`aegis-ci db update`)**
    - Local cached advisory bundles for restricted/air-gapped CI networks without outbound internet access to OSV/KEV/EPSS.

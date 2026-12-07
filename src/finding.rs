@@ -110,6 +110,7 @@ pub enum OutputFormat {
     Text,
     Json,
     Sarif,
+    Github,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -235,7 +236,56 @@ impl ScanReport {
             OutputFormat::Text => Ok(self.render_text_with_options(show_suppressed)),
             OutputFormat::Json => self.render_json(),
             OutputFormat::Sarif => self.render_sarif(),
+            OutputFormat::Github => Ok(self.render_github_annotations()),
         }
+    }
+
+    /// Render active findings as native GitHub Actions workflow annotation commands
+    /// (`::error`, `::warning`, `::notice`) for inline PR diff comments.
+    pub fn render_github_annotations(&self) -> String {
+        let mut out = String::new();
+        for finding in &self.findings {
+            let level = match finding.severity {
+                Severity::Critical | Severity::High => "error",
+                Severity::Medium => "warning",
+                Severity::Low => "notice",
+            };
+
+            let mut props = Vec::new();
+            let is_virtual = finding.path.is_empty()
+                || finding.path == "stdin"
+                || finding.path.starts_with("github:");
+            if !is_virtual {
+                let normalized_file = finding.path.trim_start_matches("./").replace('\\', "/");
+                props.push(format!("file={}", escape_github_property(&normalized_file)));
+                if let Some(line) = finding.line.filter(|&l| l > 0) {
+                    props.push(format!("line={line}"));
+                    if let Some(col) = finding.column.filter(|&c| c > 0) {
+                        props.push(format!("col={col}"));
+                    }
+                }
+            }
+
+            let mut title = format!("[{}]", finding.severity.label());
+            for tag in &finding.urgency {
+                title.push_str(&format!(" [{}]", tag.label()));
+            }
+            title.push_str(&format!(" {} — {}", finding.rule_id, finding.title));
+            props.push(format!("title={}", escape_github_property(&title)));
+
+            let mut body = finding.message.clone();
+            if let Some(remediation) = &finding.remediation {
+                body.push_str(" | Remediation: ");
+                body.push_str(remediation);
+            }
+
+            out.push_str(&format!(
+                "::{level} {}::{}\n",
+                props.join(","),
+                escape_github_data(&body)
+            ));
+        }
+        out
     }
 
     pub fn render_text(&self) -> String {
@@ -519,6 +569,18 @@ fn finding_to_sarif_result(finding: &Finding, suppression: Option<&SuppressedFin
     }
 
     result
+}
+
+fn escape_github_data(s: &str) -> String {
+    s.replace('%', "%25")
+        .replace('\r', "%0D")
+        .replace('\n', "%0A")
+}
+
+fn escape_github_property(s: &str) -> String {
+    escape_github_data(s)
+        .replace(':', "%3A")
+        .replace(',', "%2C")
 }
 
 fn escape_md_cell(raw: &str) -> String {

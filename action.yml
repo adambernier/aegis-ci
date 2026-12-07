@@ -58,7 +58,7 @@ inputs:
     required: false
     default: "false"
   format:
-    description: "Report format when upload-sarif is false (text|json|sarif)"
+    description: "Report format when upload-sarif is false (text|json|sarif|github)"
     required: false
     default: "text"
   sarif-file:
@@ -71,6 +71,10 @@ inputs:
     default: "true"
   step-summary:
     description: "Append a Markdown findings summary table to the GitHub Actions job summary ($GITHUB_STEP_SUMMARY)"
+    required: false
+    default: "true"
+  annotations:
+    description: "Emit inline GitHub Actions workflow annotations (::error/::warning/::notice) on findings"
     required: false
     default: "true"
   scan-repo:
@@ -275,6 +279,7 @@ runs:
         SARIF_FILE: ${{ inputs.sarif-file }}
         UPLOAD_SARIF: ${{ inputs.upload-sarif }}
         STEP_SUMMARY: ${{ inputs.step-summary }}
+        ANNOTATIONS: ${{ inputs.annotations }}
         EVENT_NAME: ${{ github.event_name }}
         PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
       run: |
@@ -415,6 +420,12 @@ runs:
           fi
         fi
 
+        if [[ "${ANNOTATIONS}" == "true" ]]; then
+          if "${AEGIS_BIN}" scan --help 2>/dev/null | grep -q -- '--github-annotations'; then
+            args+=(--github-annotations)
+          fi
+        fi
+
         set +e
         "${AEGIS_BIN}" "${args[@]}"
         rc=$?
@@ -434,6 +445,7 @@ runs:
         NO_SUPPRESSIONS: ${{ inputs.no-suppressions }}
         SHOW_SUPPRESSED: ${{ inputs.show-suppressed }}
         STEP_SUMMARY: ${{ inputs.step-summary }}
+        ANNOTATIONS: ${{ inputs.annotations }}
         EVENT_NAME: ${{ github.event_name }}
       run: |
         set -uo pipefail
@@ -489,6 +501,12 @@ runs:
           if "${AEGIS_BIN}" event --help 2>/dev/null | grep -q -- '--summary-file'; then
             args+=(--summary-file "${GITHUB_STEP_SUMMARY}")
             native_summary=true
+          fi
+        fi
+
+        if [[ "${ANNOTATIONS}" == "true" ]]; then
+          if "${AEGIS_BIN}" event --help 2>/dev/null | grep -q -- '--github-annotations'; then
+            args+=(--github-annotations)
           fi
         fi
 
