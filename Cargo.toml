@@ -14,6 +14,7 @@ exclude = [
   "action.yml",
   ".aegis.toml",
   ".pre-commit-hooks.yaml",
+  "docs/*",
   "PLAN.md",
   "RELEASING.md",
 ]

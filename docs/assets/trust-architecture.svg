@@ -1,0 +1,221 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 692" width="1200" height="692" role="img" aria-labelledby="title desc">
+  <title id="title">aegis-ci Trust Boundary and Data Flow Architecture</title>
+  <desc id="desc">Visual walkthrough showing read-only repository and event inputs processed inside the 100% local deterministic Rust aegis-ci binary, optional metadata-only queries to public APIs (disabled with --offline), and local/GitHub outputs.</desc>
+  <defs>
+    <linearGradient id="bgGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0B1120"/>
+      <stop offset="100%" stop-color="#0F172A"/>
+    </linearGradient>
+    <linearGradient id="localZoneGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#102040"/>
+      <stop offset="100%" stop-color="#0D172B"/>
+    </linearGradient>
+    <linearGradient id="shieldGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#60A5FA"/>
+      <stop offset="100%" stop-color="#2563EB"/>
+    </linearGradient>
+    <marker id="arrowBlue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#60A5FA"/>
+    </marker>
+    <marker id="arrowEmerald" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#34D399"/>
+    </marker>
+    <marker id="arrowAmber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#FBBF24"/>
+    </marker>
+    <pattern id="dotGrid" width="24" height="24" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1" fill="#1E293B" opacity="0.6"/>
+    </pattern>
+  </defs>
+
+  <style>
+    .font-sans { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
+    .font-mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace; }
+  </style>
+
+  <!-- Outer Canvas -->
+  <rect x="1" y="1" width="1198" height="690" rx="16" fill="url(#bgGrad)" stroke="#1E293B" stroke-width="2"/>
+  <rect x="2" y="2" width="1196" height="688" rx="15" fill="url(#dotGrid)"/>
+
+  <!-- Header Bar -->
+  <g transform="translate(32, 22)">
+    <!-- Shield Icon -->
+    <path d="M18 2 L34 8 V20 C34 30 27 37.5 18 41 C9 37.5 2 30 2 20 V8 Z" fill="url(#shieldGrad)" opacity="0.95"/>
+    <path d="M12.5 21 L16.5 25 L24.5 16" fill="none" stroke="#0B1120" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+
+    <text x="48" y="20" class="font-sans" font-size="20" font-weight="700" fill="#F8FAFC">aegis-ci — Trust Boundary &amp; Data Flow</text>
+    <text x="48" y="40" class="font-sans" font-size="12.5" fill="#94A3B8">100% deterministic static Rust binary · Zero unsafe · Zero LLM calls · Zero source-code upload</text>
+
+    <!-- Trust Pills -->
+    <rect x="816" y="7" width="154" height="28" rx="14" fill="#064E3B" fill-opacity="0.45" stroke="#10B981" stroke-width="1"/>
+    <circle cx="832" cy="21" r="4" fill="#34D399"/>
+    <text x="844" y="25" class="font-sans" font-size="11.5" font-weight="600" fill="#A7F3D0">Zero Source Egress</text>
+
+    <rect x="980" y="7" width="156" height="28" rx="14" fill="#1E3A8A" fill-opacity="0.45" stroke="#3B82F6" stroke-width="1"/>
+    <circle cx="996" cy="21" r="4" fill="#60A5FA"/>
+    <text x="1008" y="25" class="font-sans" font-size="11.5" font-weight="600" fill="#BFDBFE">SLSA + SHA-256</text>
+  </g>
+
+  <line x1="32" y1="84" x2="1168" y2="84" stroke="#1E293B" stroke-width="1"/>
+
+  <!-- ZONE 1: INPUTS (READ-ONLY) -->
+  <g>
+    <rect x="32" y="102" width="256" height="422" rx="12" fill="#111827" fill-opacity="0.85" stroke="#334155" stroke-width="1.25"/>
+    <text x="48" y="126" class="font-sans" font-size="11" font-weight="700" letter-spacing="0.8" fill="#94A3B8">1. INPUTS (READ-ONLY)</text>
+
+    <!-- Card 1A: Repo & PR Diff -->
+    <rect x="46" y="140" width="228" height="114" rx="8" fill="#162033" stroke="#334155" stroke-width="1"/>
+    <text x="60" y="162" class="font-sans" font-size="13" font-weight="600" fill="#F8FAFC">Repository &amp; PR Diff</text>
+    <text x="60" y="184" class="font-sans" font-size="11.5" fill="#CBD5E1">• Source, docs &amp; lockfiles</text>
+    <text x="60" y="204" class="font-sans" font-size="11.5" fill="#CBD5E1">• .github/workflows/*.yml</text>
+    <text x="60" y="224" class="font-sans" font-size="11.5" fill="#CBD5E1">• AGENTS.md, .mcp.json, etc.</text>
+    <text x="60" y="244" class="font-sans" font-size="10.5" fill="#64748B">Never modified or executed</text>
+
+    <!-- Card 1B: Event JSON -->
+    <rect x="46" y="268" width="228" height="96" rx="8" fill="#162033" stroke="#334155" stroke-width="1"/>
+    <text x="60" y="290" class="font-sans" font-size="13" font-weight="600" fill="#F8FAFC">GitHub Event Payload</text>
+    <text x="60" y="312" class="font-sans" font-size="11.5" fill="#CBD5E1">• PR title, body &amp; branch</text>
+    <text x="60" y="332" class="font-sans" font-size="11.5" fill="#CBD5E1">• Issues, reviews &amp; comments</text>
+    <text x="60" y="352" class="font-sans" font-size="10.5" fill="#64748B">Via $GITHUB_EVENT_PATH or --stdin</text>
+
+    <!-- Card 1C: Base Policy -->
+    <rect x="46" y="378" width="228" height="130" rx="8" fill="#0B2420" stroke="#10B981" stroke-width="1.25"/>
+    <rect x="174" y="388" width="90" height="18" rx="9" fill="#065F46"/>
+    <text x="219" y="400.5" text-anchor="middle" class="font-sans" font-size="9.5" font-weight="700" fill="#A7F3D0">TRUSTED BASE</text>
+    <text x="60" y="402" class="font-mono" font-size="12.5" font-weight="600" fill="#ECFDF5">.aegis.toml</text>
+    <text x="60" y="424" class="font-sans" font-size="11.5" fill="#D1FAE5">• Loaded from base commit</text>
+    <text x="60" y="443" class="font-mono" font-size="10.5" fill="#6EE7B7">  --policy-from-base</text>
+    <text x="60" y="465" class="font-sans" font-size="11.5" fill="#D1FAE5">• Hostile PRs cannot disable</text>
+    <text x="60" y="483" class="font-sans" font-size="11.5" fill="#D1FAE5">  or suppress their own checks</text>
+  </g>
+
+  <!-- ZONE 2: LOCAL RUNNER SANDBOX -->
+  <g>
+    <rect x="330" y="102" width="448" height="422" rx="12" fill="url(#localZoneGrad)" stroke="#3B82F6" stroke-width="1.75"/>
+    <text x="348" y="126" class="font-sans" font-size="11" font-weight="700" letter-spacing="0.8" fill="#93C5FD">2. LOCAL EXECUTION BOUNDARY (aegis-ci RUST BINARY)</text>
+
+    <!-- Card 2A: Offline Static Checks -->
+    <rect x="346" y="140" width="416" height="134" rx="8" fill="#13223F" stroke="#2563EB" stroke-width="1"/>
+    <text x="362" y="164" class="font-sans" font-size="13.5" font-weight="700" fill="#F8FAFC">Offline Static &amp; AI-Era Checks</text>
+    <rect x="656" y="149" width="92" height="20" rx="10" fill="#065F46"/>
+    <text x="702" y="162.5" text-anchor="middle" class="font-sans" font-size="9.5" font-weight="700" fill="#A7F3D0">100% OFFLINE</text>
+
+    <text x="362" y="190" class="font-sans" font-size="11.5" fill="#E2E8F0">• Hidden Unicode &amp; BiDi stego</text>
+    <text x="362" y="212" class="font-sans" font-size="11.5" fill="#E2E8F0">• AI config &amp; MCP hygiene</text>
+    <text x="362" y="234" class="font-sans" font-size="11.5" fill="#E2E8F0">• PR/issue prompt injection</text>
+
+    <text x="562" y="190" class="font-sans" font-size="11.5" fill="#E2E8F0">• Actions script injection</text>
+    <text x="562" y="212" class="font-sans" font-size="11.5" fill="#E2E8F0">• Pwn Request &amp; permissions</text>
+    <text x="562" y="234" class="font-sans" font-size="11.5" fill="#E2E8F0">• Build hooks &amp; lockfile tamper</text>
+
+    <text x="362" y="259" class="font-sans" font-size="10.5" fill="#93C5FD">Code &amp; event text stay strictly in-process and never leave the runner</text>
+
+    <!-- Card 2B: Dependency Inventory Extractor -->
+    <rect x="346" y="288" width="416" height="96" rx="8" fill="#13223F" stroke="#2563EB" stroke-width="1"/>
+    <text x="362" y="312" class="font-sans" font-size="13.5" font-weight="700" fill="#F8FAFC">Dependency &amp; Action Extractor</text>
+    <rect x="646" y="297" width="102" height="20" rx="10" fill="#1E3A8A"/>
+    <text x="697" y="310.5" text-anchor="middle" class="font-sans" font-size="9.5" font-weight="700" fill="#BFDBFE">METADATA ONLY</text>
+
+    <text x="362" y="336" class="font-sans" font-size="11.5" fill="#E2E8F0">• Parses Rust, JS/TS, Python, Go lockfiles &amp; workflow uses: refs</text>
+    <text x="362" y="356" class="font-sans" font-size="11.5" fill="#E2E8F0">• Emits only deduplicated (ecosystem, name, version) tuples</text>
+    <text x="362" y="374" class="font-sans" font-size="10.5" fill="#93C5FD">Zero code, diffs, filenames, or secrets are included in outbound queries</text>
+
+    <!-- Card 2C: Policy & Severity Gate -->
+    <rect x="346" y="398" width="416" height="110" rx="8" fill="#13223F" stroke="#2563EB" stroke-width="1"/>
+    <text x="362" y="422" class="font-sans" font-size="13.5" font-weight="700" fill="#F8FAFC">Policy Engine, Urgency Tagger &amp; Gate</text>
+    <text x="362" y="446" class="font-sans" font-size="11.5" fill="#E2E8F0">• Elevates MALWARE, CISA KEV, FIRST EPSS (&gt;=50%) &amp; RECENT 1-days</text>
+    <text x="362" y="467" class="font-sans" font-size="11.5" fill="#E2E8F0">• Applies trusted base .aegis.toml rules &amp; expiring suppressions</text>
+    <text x="362" y="488" class="font-sans" font-size="11.5" fill="#E2E8F0">• Evaluates --fail-on severity threshold (default: high)</text>
+  </g>
+
+  <!-- Vertical Dashed Network Boundary Divider -->
+  <line x1="826" y1="102" x2="826" y2="524" stroke="#F59E0B" stroke-width="1.5" stroke-dasharray="6,6" opacity="0.8"/>
+  <rect x="782" y="108" width="88" height="22" rx="6" fill="#2A1F0B" stroke="#F59E0B" stroke-width="1"/>
+  <text x="826" y="122.5" text-anchor="middle" class="font-sans" font-size="9.5" font-weight="700" fill="#FCD34D">--offline CUT</text>
+
+  <!-- ZONE 3: OPTIONAL PUBLIC APIS -->
+  <g>
+    <rect x="874" y="102" width="294" height="422" rx="12" fill="#181512" fill-opacity="0.9" stroke="#F59E0B" stroke-width="1.25" stroke-dasharray="6,4"/>
+    <text x="890" y="126" class="font-sans" font-size="11" font-weight="700" letter-spacing="0.8" fill="#FCD34D">3. PUBLIC READ-ONLY APIs</text>
+    <text x="890" y="143" class="font-sans" font-size="10.5" fill="#94A3B8">Optional · Disabled completely by --offline</text>
+
+    <!-- Card 3A: OSV -->
+    <rect x="888" y="158" width="266" height="104" rx="8" fill="#211C15" stroke="#78350F" stroke-width="1"/>
+    <text x="902" y="180" class="font-mono" font-size="12.5" font-weight="700" fill="#FDE68A">api.osv.dev</text>
+    <text x="902" y="201" class="font-sans" font-size="11.5" fill="#E2E8F0">OSV &amp; OpenSSF MAL-* malware DB</text>
+    <text x="902" y="223" class="font-sans" font-size="10.5" fill="#94A3B8">Sent: (ecosystem, name, version)</text>
+    <text x="902" y="241" class="font-sans" font-size="10.5" fill="#94A3B8">+ matched advisory IDs for hydration</text>
+
+    <!-- Card 3B: CISA KEV + FIRST EPSS -->
+    <rect x="888" y="276" width="266" height="108" rx="8" fill="#211C15" stroke="#78350F" stroke-width="1"/>
+    <text x="902" y="298" class="font-mono" font-size="12.5" font-weight="700" fill="#FDE68A">cisa.gov &amp; api.first.org</text>
+    <text x="902" y="319" class="font-sans" font-size="11.5" fill="#E2E8F0">CISA KEV catalog &amp; FIRST EPSS</text>
+    <text x="902" y="341" class="font-sans" font-size="10.5" fill="#94A3B8">KEV: static public GET (no data sent)</text>
+    <text x="902" y="359" class="font-sans" font-size="10.5" fill="#94A3B8">EPSS: matched public CVE-* IDs only</text>
+
+    <!-- Card 3C: Registries -->
+    <rect x="888" y="398" width="266" height="110" rx="8" fill="#211C15" stroke="#78350F" stroke-width="1"/>
+    <text x="902" y="420" class="font-mono" font-size="12" font-weight="700" fill="#FDE68A">npmjs · pypi.org · crates.io</text>
+    <text x="902" y="441" class="font-sans" font-size="11.5" fill="#E2E8F0">Diff-only package age (&lt;14 days)</text>
+    <text x="902" y="463" class="font-sans" font-size="10.5" fill="#94A3B8">Catches AI slopsquatting before MAL-*</text>
+    <text x="902" y="481" class="font-sans" font-size="10.5" fill="#94A3B8">Sent: new package names only (&lt;=60)</text>
+  </g>
+
+  <!-- ZONE 4: OUTPUTS -->
+  <g>
+    <rect x="32" y="556" width="1136" height="94" rx="12" fill="#111827" fill-opacity="0.85" stroke="#334155" stroke-width="1.25"/>
+    <text x="48" y="576" class="font-sans" font-size="11" font-weight="700" letter-spacing="0.8" fill="#94A3B8">4. VERIFIABLE OUTPUTS &amp; CI GATE</text>
+
+    <!-- Card 4A -->
+    <rect x="48" y="586" width="348" height="52" rx="8" fill="#162033" stroke="#334155" stroke-width="1"/>
+    <text x="62" y="606" class="font-sans" font-size="12.5" font-weight="600" fill="#F8FAFC">Job Summary, Text &amp; JSON</text>
+    <text x="62" y="625" class="font-sans" font-size="11" fill="#94A3B8">$GITHUB_STEP_SUMMARY (works on fork PRs)</text>
+
+    <!-- Card 4B -->
+    <rect x="426" y="586" width="348" height="52" rx="8" fill="#162033" stroke="#334155" stroke-width="1"/>
+    <text x="440" y="606" class="font-sans" font-size="12.5" font-weight="600" fill="#F8FAFC">SARIF 2.1.0 -&gt; GitHub Security Tab</text>
+    <text x="440" y="625" class="font-sans" font-size="11" fill="#94A3B8">Uploaded before exit gate (security-events: write)</text>
+
+    <!-- Card 4C -->
+    <rect x="804" y="586" width="348" height="52" rx="8" fill="#162033" stroke="#334155" stroke-width="1"/>
+    <text x="818" y="606" class="font-sans" font-size="12.5" font-weight="600" fill="#F8FAFC">Deterministic Exit Code</text>
+    <text x="818" y="625" class="font-mono" font-size="11" fill="#94A3B8">0 pass · 1 findings &gt;= fail-on · 2 error</text>
+  </g>
+
+  <!-- ARROWS: Zone 1 -> Zone 2 -->
+  <!-- Repo -> Offline Static -->
+  <path d="M 274 196 L 340 196" fill="none" stroke="#60A5FA" stroke-width="1.75" marker-end="url(#arrowBlue)"/>
+  <!-- Repo -> Extractor -->
+  <path d="M 274 228 C 304 228, 304 328, 340 328" fill="none" stroke="#60A5FA" stroke-width="1.5" marker-end="url(#arrowBlue)"/>
+  <!-- Event -> Offline Static -->
+  <path d="M 274 314 C 304 314, 304 246, 340 246" fill="none" stroke="#60A5FA" stroke-width="1.5" marker-end="url(#arrowBlue)"/>
+  <!-- Base Policy -> Policy Gate -->
+  <path d="M 274 446 L 340 446" fill="none" stroke="#34D399" stroke-width="2" marker-end="url(#arrowEmerald)"/>
+
+  <!-- ARROWS: Internal Zone 2 -->
+  <!-- Static -> Policy Gate (left internal rail) -->
+  <path d="M 346 258 L 338 258 L 338 424 L 344 424" fill="none" stroke="#60A5FA" stroke-width="1.5" marker-end="url(#arrowBlue)"/>
+  <!-- Extractor -> Policy Gate -->
+  <path d="M 554 384 L 554 394" fill="none" stroke="#60A5FA" stroke-width="1.75" marker-end="url(#arrowBlue)"/>
+
+  <!-- ARROWS: Zone 2 <-> Zone 3 across network boundary -->
+  <!-- Extractor <-> OSV -->
+  <path d="M 762 316 C 818 316, 826 210, 882 210" fill="none" stroke="#FBBF24" stroke-width="1.6" stroke-dasharray="4,3" marker-start="url(#arrowAmber)" marker-end="url(#arrowAmber)"/>
+  <!-- Extractor <-> KEV/EPSS -->
+  <path d="M 762 336 L 882 336" fill="none" stroke="#FBBF24" stroke-width="1.6" stroke-dasharray="4,3" marker-start="url(#arrowAmber)" marker-end="url(#arrowAmber)"/>
+  <!-- Extractor <-> Registries -->
+  <path d="M 762 356 C 818 356, 826 452, 882 452" fill="none" stroke="#FBBF24" stroke-width="1.6" stroke-dasharray="4,3" marker-start="url(#arrowAmber)" marker-end="url(#arrowAmber)"/>
+
+  <!-- Compact label badge on the network crossing -->
+  <rect x="786" y="324" width="80" height="24" rx="5" fill="#0B1120" stroke="#F59E0B" stroke-width="1"/>
+  <text x="826" y="339.5" text-anchor="middle" class="font-sans" font-size="9.5" font-weight="700" fill="#FDE68A">0 source code</text>
+
+  <!-- ARROWS: Zone 2 Policy Gate -> Zone 4 Outputs -->
+  <path d="M 554 508 L 554 536" fill="none" stroke="#60A5FA" stroke-width="1.75"/>
+  <path d="M 554 536 L 330 536 L 330 580" fill="none" stroke="#60A5FA" stroke-width="1.6" marker-end="url(#arrowBlue)"/>
+  <path d="M 554 536 L 554 580" fill="none" stroke="#60A5FA" stroke-width="1.6" marker-end="url(#arrowBlue)"/>
+  <path d="M 554 536 L 978 536 L 978 580" fill="none" stroke="#60A5FA" stroke-width="1.6" marker-end="url(#arrowBlue)"/>
+
+  <!-- Footer Strip -->
+  <text x="600" y="674" text-anchor="middle" class="font-sans" font-size="11" fill="#64748B">Read-only on repo · Only subprocess: read-only git · Prebuilt binaries SHA-256 + SLSA attested · Or compile via version: source</text>
+</svg>

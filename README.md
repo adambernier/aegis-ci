@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="./docs/assets/social-preview.png" alt="aegis-ci — Fast single-binary Rust security scanner for AI-era threats and 1-day CVEs" width="100%" />
+</p>
+
 # aegis-ci
 
 [![GitHub Marketplace](https://img.shields.io/badge/Marketplace-aegis--ci-blue?logo=github&logoColor=white)](https://github.com/marketplace/actions/aegis-ci)
@@ -25,6 +29,10 @@ AI lowers the cost of attacking open-source repositories in two distinct ways:
 ---
 
 ## How It Works
+
+![aegis-ci Trust Boundary and Data Flow Architecture](./docs/assets/trust-architecture.svg)
+
+### Data-Flow Graph (Mermaid)
 
 ```mermaid
 flowchart LR
