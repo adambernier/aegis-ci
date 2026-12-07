@@ -101,10 +101,12 @@ After publishing the first version, you can update `README.md` to feature `cargo
 
 ### Automating Future Publishes (Trusted Publishing / OIDC)
 
-Once the crate exists on `crates.io`, you can automate publishing in `.github/workflows/release.yml` without storing any long-lived API token:
+`.github/workflows/release.yml` already includes the `crates-io` job (`permissions: { id-token: write }` using pinned `rust-lang/crates-io-auth-action` + `cargo publish --locked`) so future `v*.*.*` releases publish automatically with zero stored API tokens.
+
+Once the crate exists on `crates.io` after your first manual publish, enable Trusted Publishing once:
 
 1. On `crates.io`, open `aegis-ci` → **Settings → Trusted Publishing** and register:
    - **Repository owner:** `adambernier`
    - **Repository name:** `aegis-ci`
    - **Workflow filename:** `release.yml`
-2. Add a `crates-io` job (with `permissions: { id-token: write }`) to `.github/workflows/release.yml` using `rust-lang/crates-io-auth-action` + `cargo publish`.
+2. Subsequent `v*.*.*` tags will publish to GitHub Releases and `crates.io` automatically.

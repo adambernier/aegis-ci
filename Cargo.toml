@@ -19,6 +19,11 @@ exclude = [
   "RELEASING.md",
 ]
 
+[package.metadata.binstall]
+pkg-url = "{ repo }/releases/download/v{ version }/{ name }-{ target }{ archive-suffix }"
+bin-dir = "{ bin }{ binary-ext }"
+pkg-fmt = "tgz"
+
 [dependencies]
 jiff = { version = "0.2", default-features = false, features = ["std"] }
 clap = { version = "4", features = ["derive"] }
