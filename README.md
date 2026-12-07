@@ -43,7 +43,7 @@ Security tools run inside your CI pipeline and deserve strict scrutiny. `aegis-c
 - **Strictly read-only on your repository:** Never modifies repository files or runs project code/build scripts. The only external command ever invoked is read-only `git` in `diff` mode.
 - **Hardened against hostile PRs:** In GitHub Actions PR runs, `action.yml` passes `--policy-from-base` so `.aegis.toml` is loaded from the trusted base commit—preventing an attacker from suppressing their own payload in the same PR.
 - **Zero telemetry & zero source-code egress:** Source files, git diffs, file paths, PR/issue text, secrets, and environment variables **never leave the runner**. Pass `--offline` to disable all network traffic completely.
-- **Minimal GitHub permissions, SHA pinning & build provenance:** Runs with `contents: read` (plus optional `security-events: write` only when `upload-sarif: true`). All third-party actions in `action.yml` and `.github/workflows/` are pinned to full 40-character commit SHAs. Pinning `uses: adambernier/aegis-ci@<commit-sha>` automatically resolves the matching version from that commit's `Cargo.toml` (never drifting to `latest`). Prebuilt binaries are SHA-256 verified against release checksums, releases and `ghcr.io` container images built by `release.yml` include **GitHub SLSA build provenance attestations** (verified automatically via `verify-attestation: auto` for `v0.5.1+` / `v0.6.0+` or locally with `gh attestation verify`), and `version: source` compiles directly from source on the runner.
+- **Minimal GitHub permissions, SHA pinning & build provenance:** Runs with `contents: read` (plus optional `security-events: write` only when `upload-sarif: true`). All third-party actions in `action.yml` and `.github/workflows/` are pinned to full 40-character commit SHAs. Pinning `uses: adambernier/aegis-ci@<commit-sha>` automatically resolves the matching version from that commit's `Cargo.toml` (never drifting to `latest`). Prebuilt binaries are SHA-256 verified against release checksums, releases and `ghcr.io` container images built by `release.yml` include **GitHub SLSA build provenance attestations** (verified automatically via `verify-attestation: auto` for `v0.5.1+` or locally with `gh attestation verify`), and `version: source` compiles directly from source on the runner.
 
 ### Exact Outbound Network Footprint (Online Mode Only)
 
@@ -86,13 +86,13 @@ See [SECURITY.md](./SECURITY.md) for our vulnerability reporting policy and scop
 Install via Homebrew (macOS/Linux, no Rust required), Cargo (`crates.io` or `cargo-binstall`), Docker (`ghcr.io`), or build from source:
 
 ```bash
-# Install via Homebrew (macOS & Linux, v0.5.1+)
+# Install via Homebrew (macOS & Linux)
 brew install adambernier/tap/aegis-ci
 
 # Install from crates.io (Rust 1.85+)
 cargo install aegis-ci
 
-# Or install prebuilt release binary via cargo-binstall (v0.5.1+)
+# Or install prebuilt release binary via cargo-binstall
 cargo binstall aegis-ci
 
 # Or run via Docker / OCI (no Rust required; includes git for diff mode)
@@ -122,7 +122,7 @@ Add `aegis-ci` to `.pre-commit-config.yaml` to block newly staged Unicode stegan
 ```yaml
 repos:
   - repo: https://github.com/adambernier/aegis-ci
-    rev: v0.5.0
+    rev: v0.5.1
     hooks:
       - id: aegis-ci-diff # Fast offline staged diff (use aegis-ci-diff-online for OSV/KEV/EPSS)
 ```
@@ -224,7 +224,7 @@ jobs:
       - uses: actions/checkout@v5
         with:
           fetch-depth: 0 # Recommended so PR diff mode has full merge-base history
-      - uses: adambernier/aegis-ci@v0.5.0
+      - uses: adambernier/aegis-ci@v0.5.1
         with:
           # Skip SARIF upload on public fork PRs where security-events: write is unavailable
           upload-sarif: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
@@ -248,7 +248,7 @@ jobs:
   guard-metadata:
     runs-on: ubuntu-latest
     steps:
-      - uses: adambernier/aegis-ci@v0.5.0
+      - uses: adambernier/aegis-ci@v0.5.1
         with:
           upload-sarif: false
 ```
