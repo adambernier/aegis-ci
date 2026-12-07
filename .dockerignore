@@ -1,0 +1,9 @@
+.git
+.github
+target
+docs
+tests
+*.md
+action.yml
+.aegis.toml
+.pre-commit-hooks.yaml

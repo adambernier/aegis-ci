@@ -110,3 +110,22 @@ Once the crate exists on `crates.io` after your first manual publish, enable Tru
    - **Repository name:** `aegis-ci`
    - **Workflow filename:** `release.yml`
 2. Subsequent `v*.*.*` tags will publish to GitHub Releases and `crates.io` automatically.
+
+---
+
+## 6. Container Image (`ghcr.io/adambernier/aegis-ci`)
+
+`.github/workflows/release.yml` automatically builds native `linux/amd64` and `linux/arm64` Alpine containers (`Dockerfile`, bundling `aegis-ci` + `git` + `ca-certificates` under a non-root user), merges them into a multi-arch manifest list (`vX.Y.Z`, `X.Y.Z`, `vX.Y`, `vX`, `latest`), and signs a GitHub SLSA OCI provenance attestation pushed to GHCR—using built-in `GITHUB_TOKEN` with zero extra secrets.
+
+### First-Time Visibility Check
+
+After the first tagged release pushes `ghcr.io/adambernier/aegis-ci`:
+1. Open `https://github.com/users/adambernier/packages/container/package/aegis-ci` → **Package settings**.
+2. Set package visibility to **Public** so anyone can pull without authentication.
+3. Optionally verify the published container's SLSA attestation locally:
+   ```bash
+   gh attestation verify oci://ghcr.io/adambernier/aegis-ci:vX.Y.Z \
+     --repo adambernier/aegis-ci \
+     --signer-workflow adambernier/aegis-ci/.github/workflows/release.yml \
+     --deny-self-hosted-runners
+   ```

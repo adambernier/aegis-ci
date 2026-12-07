@@ -11,6 +11,8 @@ keywords = ["security", "ci", "cve", "ai", "sarif"]
 categories = ["command-line-utilities", "development-tools"]
 exclude = [
   ".github/*",
+  ".dockerignore",
+  "Dockerfile",
   "action.yml",
   ".aegis.toml",
   ".pre-commit-hooks.yaml",
