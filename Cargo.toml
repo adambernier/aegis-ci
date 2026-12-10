@@ -1,6 +1,6 @@
 [package]
 name = "aegis-ci"
-version = "0.6.0"
+version = "0.7.0"
 edition = "2024"
 license = "MIT"
 description = "Fast single-binary Rust security scanner defending open-source repositories against AI-era threats and 1-day CVEs"
