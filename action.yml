@@ -25,6 +25,10 @@ inputs:
     description: "Warn on newly added npm/PyPI/crates.io packages younger than this many days in diff mode (0 disables); defaults to .aegis.toml or 14"
     required: false
     default: ""
+  new-version-hours:
+    description: "Warn on newly added or upgraded npm/PyPI/crates.io package versions published within this many hours in diff mode (0 disables); defaults to .aegis.toml or 48"
+    required: false
+    default: ""
   timeout:
     description: "Per-request network timeout in seconds; defaults to .aegis.toml or 10"
     required: false
@@ -267,6 +271,7 @@ runs:
         RECENT_DAYS: ${{ inputs.recent-days }}
         EPSS_THRESHOLD: ${{ inputs.epss-threshold }}
         NEW_PACKAGE_DAYS: ${{ inputs.new-package-days }}
+        NEW_VERSION_HOURS: ${{ inputs.new-version-hours }}
         TIMEOUT: ${{ inputs.timeout }}
         OFFLINE: ${{ inputs.offline }}
         STRICT_NETWORK: ${{ inputs.strict-network }}
@@ -361,6 +366,9 @@ runs:
           fi
           if [[ -n "${NEW_PACKAGE_DAYS}" ]]; then
             args+=(--new-package-days "${NEW_PACKAGE_DAYS}")
+          fi
+          if [[ -n "${NEW_VERSION_HOURS}" ]]; then
+            args+=(--new-version-hours "${NEW_VERSION_HOURS}")
           fi
         else
           args=(scan "${SCAN_PATH}")

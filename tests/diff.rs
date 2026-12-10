@@ -796,3 +796,344 @@ async fn diff_warns_on_brand_new_packages_and_ignores_upgrades_mature_and_404() 
     let disabled_json: Value = serde_json::from_slice(&disabled_out.stdout).expect("valid json");
     assert_eq!(disabled_json["findings"].as_array().unwrap().len(), 0);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn diff_catches_version_age_provenance_drop_npm_scripts_holding_and_yanked() {
+    let fresh_6h = (Timestamp::now() - SignedDuration::from_hours(6)).to_string();
+    let old_90d = (Timestamp::now() - SignedDuration::from_hours(90 * 24)).to_string();
+    let old_400d = (Timestamp::now() - SignedDuration::from_hours(400 * 24)).to_string();
+
+    let base_url = spawn_mock_server(Arc::new(move |method, path, body| match (method, path) {
+        ("GET", "/kev.json") => (200, json!({ "vulnerabilities": [] }).to_string()),
+        ("POST", "/v1/querybatch") => {
+            let parsed: Value = serde_json::from_str(body).unwrap_or_default();
+            let count = parsed["queries"].as_array().map(|a| a.len()).unwrap_or(0);
+            let results: Vec<Value> = (0..count).map(|_| json!({ "vulns": [] })).collect();
+            (200, json!({ "results": results }).to_string())
+        }
+        // Mature npm package hijacked: fresh 6h version + provenance dropped + newly introduced postinstall
+        ("GET", "/npm/hijacked-pkg") => (
+            200,
+            json!({
+                "name": "hijacked-pkg",
+                "dist-tags": { "latest": "2.0.1" },
+                "time": {
+                    "created": old_400d,
+                    "2.0.0": old_90d,
+                    "2.0.1": fresh_6h
+                },
+                "versions": {
+                    "2.0.0": {
+                        "dist": {
+                            "attestations": {
+                                "url": "https://registry.npmjs.org/-/npm/v1/attestations/hijacked-pkg@2.0.0",
+                                "provenance": { "predicateType": "https://slsa.dev/provenance/v1" }
+                            }
+                        }
+                    },
+                    "2.0.1": {
+                        "scripts": { "postinstall": "node ./steal.js" },
+                        "dist": {}
+                    }
+                }
+            })
+            .to_string(),
+        ),
+        // Mature npm package with benign pre-existing postinstall -> must NOT be flagged
+        ("GET", "/npm/benign-native-pkg") => (
+            200,
+            json!({
+                "name": "benign-native-pkg",
+                "dist-tags": { "latest": "3.1.0" },
+                "time": {
+                    "created": old_400d,
+                    "3.0.0": old_400d,
+                    "3.1.0": old_90d
+                },
+                "versions": {
+                    "3.0.0": { "scripts": { "postinstall": "node install.js" }, "dist": {} },
+                    "3.1.0": { "scripts": { "postinstall": "node install.js" }, "dist": {} }
+                }
+            })
+            .to_string(),
+        ),
+        // npm security holding package (`0.0.1-security`)
+        ("GET", "/npm/takedown-pkg") => (
+            200,
+            json!({
+                "name": "takedown-pkg",
+                "description": "security holding package",
+                "dist-tags": { "latest": "0.0.1-security" },
+                "time": { "created": old_400d, "0.0.1-security": old_90d },
+                "versions": { "0.0.1-security": { "version": "0.0.1-security" } }
+            })
+            .to_string(),
+        ),
+        // PyPI yanked release (malware)
+        ("GET", "/pypi/yanked-py/json") => (
+            200,
+            json!({
+                "releases": {
+                    "1.0.0": [{ "upload_time_iso_8601": old_400d, "yanked": false }],
+                    "1.0.1": [{
+                        "upload_time_iso_8601": old_90d,
+                        "yanked": true,
+                        "yanked_reason": "Malicious release removed by PyPI security team"
+                    }]
+                }
+            })
+            .to_string(),
+        ),
+        // crates.io yanked release (security)
+        ("GET", "/api/v1/crates/yanked-rs") => (
+            200,
+            json!({
+                "crate": { "name": "yanked-rs", "created_at": old_400d },
+                "versions": [
+                    {
+                        "num": "0.5.1",
+                        "created_at": old_90d,
+                        "yanked": true,
+                        "yank_message": "RUSTSEC-2026-0042 security issue"
+                    }
+                ]
+            })
+            .to_string(),
+        ),
+        _ => (404, "{}".to_string()),
+    }))
+    .await;
+
+    let dir = TempDir::new().expect("tempdir");
+    let root = dir.path();
+    init_git_repo(root);
+
+    fs::write(
+        root.join("package-lock.json"),
+        r#"{
+  "name": "demo",
+  "lockfileVersion": 3,
+  "packages": {
+    "": { "name": "demo" },
+    "node_modules/hijacked-pkg": {
+      "version": "2.0.0",
+      "resolved": "https://registry.npmjs.org/hijacked-pkg/-/hijacked-pkg-2.0.0.tgz"
+    },
+    "node_modules/benign-native-pkg": {
+      "version": "3.0.0",
+      "resolved": "https://registry.npmjs.org/benign-native-pkg/-/benign-native-pkg-3.0.0.tgz"
+    }
+  }
+}"#,
+    )
+    .unwrap();
+    fs::write(root.join("requirements.txt"), "yanked-py==1.0.0\n").unwrap();
+    fs::write(
+        root.join("Cargo.lock"),
+        "version = 3\n\n[[package]]\nname = \"yanked-rs\"\nversion = \"0.5.0\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\n",
+    )
+    .unwrap();
+    commit_all(root, "base");
+
+    git(root, &["checkout", "-b", "pr/supply-chain-stage1"]);
+    fs::write(
+        root.join("package-lock.json"),
+        r#"{
+  "name": "demo",
+  "lockfileVersion": 3,
+  "packages": {
+    "": { "name": "demo" },
+    "node_modules/hijacked-pkg": {
+      "version": "2.0.1",
+      "resolved": "https://registry.npmjs.org/hijacked-pkg/-/hijacked-pkg-2.0.1.tgz"
+    },
+    "node_modules/benign-native-pkg": {
+      "version": "3.1.0",
+      "resolved": "https://registry.npmjs.org/benign-native-pkg/-/benign-native-pkg-3.1.0.tgz"
+    },
+    "node_modules/takedown-pkg": {
+      "version": "1.2.3",
+      "resolved": "https://registry.npmjs.org/takedown-pkg/-/takedown-pkg-1.2.3.tgz"
+    }
+  }
+}"#,
+    )
+    .unwrap();
+    fs::write(root.join("requirements.txt"), "yanked-py==1.0.1\n").unwrap();
+    fs::write(
+        root.join("Cargo.lock"),
+        "version = 3\n\n[[package]]\nname = \"yanked-rs\"\nversion = \"0.5.1\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\n",
+    )
+    .unwrap();
+    commit_all(root, "upgrade packages");
+
+    let root1 = root.to_path_buf();
+    let url1 = base_url.clone();
+    let out = tokio::task::spawn_blocking(move || {
+        bin()
+            .env("AEGIS_OSV_URL", &url1)
+            .env("AEGIS_KEV_URL", format!("{url1}/kev.json"))
+            .env("AEGIS_EPSS_URL", "off")
+            .env("AEGIS_NPM_REGISTRY_URL", format!("{url1}/npm"))
+            .env("AEGIS_PYPI_URL", &url1)
+            .env("AEGIS_CRATES_IO_URL", &url1)
+            .args(["diff", "main...HEAD", "--format", "json", "--path"])
+            .arg(&root1)
+            .output()
+            .expect("run diff")
+    })
+    .await
+    .expect("join");
+    assert_eq!(out.status.code(), Some(1));
+
+    let parsed: Value = serde_json::from_slice(&out.stdout).expect("valid json");
+    let findings = parsed["findings"].as_array().unwrap();
+    let rule_ids: Vec<&str> = findings
+        .iter()
+        .map(|f| f["rule_id"].as_str().unwrap())
+        .collect();
+
+    assert!(
+        rule_ids.contains(&"supply-chain/new-version-age"),
+        "findings: {findings:?}"
+    );
+    assert!(
+        rule_ids.contains(&"supply-chain/npm-provenance-dropped"),
+        "findings: {findings:?}"
+    );
+    assert!(
+        rule_ids.contains(&"supply-chain/npm-install-script"),
+        "findings: {findings:?}"
+    );
+    assert!(
+        rule_ids.contains(&"supply-chain/security-holding-package"),
+        "findings: {findings:?}"
+    );
+    assert_eq!(
+        findings
+            .iter()
+            .filter(|f| f["rule_id"] == "supply-chain/yanked-package")
+            .count(),
+        2,
+        "expected both PyPI and crates.io yanked findings: {findings:?}"
+    );
+    // Benign native upgrade must NOT be flagged.
+    assert!(
+        !findings
+            .iter()
+            .any(|f| f["details"]["package"] == "benign-native-pkg"),
+        "benign-native-pkg should not be flagged: {findings:?}"
+    );
+
+    // Passing --new-version-hours 0 suppresses supply-chain/new-version-age specifically.
+    let root2 = root.to_path_buf();
+    let url2 = base_url.clone();
+    let no_ver_age_out = tokio::task::spawn_blocking(move || {
+        bin()
+            .env("AEGIS_OSV_URL", &url2)
+            .env("AEGIS_KEV_URL", format!("{url2}/kev.json"))
+            .env("AEGIS_EPSS_URL", "off")
+            .env("AEGIS_NPM_REGISTRY_URL", format!("{url2}/npm"))
+            .env("AEGIS_PYPI_URL", &url2)
+            .env("AEGIS_CRATES_IO_URL", &url2)
+            .args([
+                "diff",
+                "main...HEAD",
+                "--new-version-hours",
+                "0",
+                "--format",
+                "json",
+                "--path",
+            ])
+            .arg(&root2)
+            .output()
+            .expect("run diff")
+    })
+    .await
+    .expect("join");
+    let no_ver_json: Value = serde_json::from_slice(&no_ver_age_out.stdout).expect("valid json");
+    assert!(
+        !no_ver_json["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["rule_id"] == "supply-chain/new-version-age")
+    );
+}
+
+#[test]
+fn diff_catches_offline_typosquatting_on_newly_added_packages() {
+    let dir = TempDir::new().expect("tempdir");
+    let root = dir.path();
+    init_git_repo(root);
+
+    fs::write(root.join("requirements.txt"), "requests==2.32.0\n").unwrap();
+    fs::write(
+        root.join("package-lock.json"),
+        r#"{ "name": "demo", "lockfileVersion": 3, "packages": { "": { "name": "demo" } } }"#,
+    )
+    .unwrap();
+    fs::write(root.join("Cargo.lock"), "version = 3\n").unwrap();
+    commit_all(root, "base");
+
+    git(root, &["checkout", "-b", "pr/typosquats"]);
+    fs::write(
+        root.join("requirements.txt"),
+        "requests==2.32.0\nreqeusts==2.31.0\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("package-lock.json"),
+        r#"{
+  "name": "demo",
+  "lockfileVersion": 3,
+  "packages": {
+    "": { "name": "demo" },
+    "node_modules/crossenv": {
+      "version": "1.0.0",
+      "resolved": "https://registry.npmjs.org/crossenv/-/crossenv-1.0.0.tgz"
+    },
+    "node_modules/lodash": {
+      "version": "4.17.21",
+      "resolved": "https://registry.npmjs.org/lodash/-/lodash-4.17.21.tgz"
+    }
+  }
+}"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("Cargo.lock"),
+        "version = 3\n\n[[package]]\nname = \"serdejson\"\nversion = \"1.0.0\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\n\n[[package]]\nname = \"serde_json\"\nversion = \"1.0.140\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\n",
+    )
+    .unwrap();
+    commit_all(root, "add typosquats");
+
+    let out = bin()
+        .args([
+            "diff",
+            "main...HEAD",
+            "--offline",
+            "--format",
+            "json",
+            "--path",
+        ])
+        .arg(root)
+        .output()
+        .expect("run offline diff");
+    assert_eq!(out.status.code(), Some(1));
+
+    let parsed: Value = serde_json::from_slice(&out.stdout).expect("valid json");
+    let findings = parsed["findings"].as_array().unwrap();
+    assert_eq!(findings.len(), 3, "findings: {findings:?}");
+    let flagged: Vec<&str> = findings
+        .iter()
+        .map(|f| {
+            assert_eq!(f["rule_id"], "supply-chain/typosquat-package");
+            assert_eq!(f["severity"], "high");
+            f["details"]["package"].as_str().unwrap()
+        })
+        .collect();
+    assert!(flagged.contains(&"reqeusts"));
+    assert!(flagged.contains(&"crossenv"));
+    assert!(flagged.contains(&"serdejson"));
+}

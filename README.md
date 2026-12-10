@@ -54,7 +54,7 @@ When `--offline` is **not** set, `aegis-ci` only contacts these public, unauthen
 | `https://api.osv.dev` | `scan` and `diff` (when dependencies/actions exist) | Deduplicated `(ecosystem, package_name, version)` tuples and matched advisory IDs |
 | `https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json` | `scan` and `diff` (when dependencies/actions exist) | None (static public `GET`) |
 | `https://api.first.org/data/v1/epss` | Only when OSV returns `CVE-*` matches | Matched public `CVE-*` IDs only |
-| `https://registry.npmjs.org`, `https://pypi.org`, `https://crates.io` | `diff` mode only, for newly added packages (`--new-package-days > 0`) | Newly added package names only (capped at 60 per diff) |
+| `https://registry.npmjs.org`, `https://pypi.org`, `https://crates.io` | `diff` mode only, for newly added or upgraded packages | Changed package names only (capped at 60 per diff) |
 
 See [SECURITY.md](./SECURITY.md) for our vulnerability reporting policy and scope.
 
@@ -68,7 +68,7 @@ See [SECURITY.md](./SECURITY.md) for our vulnerability reporting policy and scop
 | **AI Agent Config & MCP Hygiene** | Offline | Instruction overrides (`Critical`), hidden HTML-comment directives (`Critical`), zero-click Markdown/HTML image data exfiltration (`Critical`), piped/base64 shell & credential exfiltration (`Critical`), risky Claude permission bypasses (`High`), and unsafe MCP definitions (raw shell wrappers, unpinned `npx`/`uvx`/`pnpx`/`bunx`/`pipx` runners, overly broad `/` / `~` / `~/.ssh` mounts, insecure/tunnel URLs, hardcoded secrets) across `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `SKILL.md`, `.cursor/`, `.windsurf/`, `.clinerules`, `.claude/`, `.codex/`, `.gemini/`, `.github/agents/`, and `.mcp.json`. |
 | **PR & Issue Metadata Guard (`event`)** | Offline | Prompt-injection overrides, hidden HTML/Markdown review-hijack comments, zero-click Markdown image exfiltration, credential/base64 exfiltration, and hidden Unicode payloads across GitHub PR titles/bodies/branch names, issues, reviews, comments, discussions, or `--stdin`. |
 | **GitHub Actions Workflow Security** | Offline | Script injection (`${{ github.event.* }}` / `${{ github.head_ref }}` in `run:` or `actions/github-script`, `Critical`), `pull_request_target` PR-head checkouts ("Pwn Request", `Critical`), `permissions: write-all` or high-risk write scopes on untrusted triggers (`High`), and unpinned action refs (`Medium`/`High`). |
-| **Supply-Chain & Registry Guard** | Offline + Diff-Only Online | Risky install/build hooks in `package.json`, Rust `build.rs`, and Python `setup.py`; `.vscode/tasks.json` (`"runOn": "folderOpen"`) and `.devcontainer/devcontainer.json` payloads; `Dockerfile`/`Containerfile` security (`RUN curl \| sh`, plaintext `ADD http://`, unpinned `:latest`/untagged `FROM`, hardcoded `ENV`/`ARG` secrets); lockfile tampering (`--extra-index-url` in `requirements*.txt`, unexpected/HTTP hosts in `package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `uv.lock`, and `poetry.lock`, insecure `http://`/`git://` sources in `Cargo.toml`/`Cargo.lock`); plus diff-only npm/PyPI/crates.io package-age checks (`< 14 days`, `Medium`) to catch AI slopsquatting before `MAL-*` advisories exist. |
+| **Supply-Chain & Registry Guard** | Offline + Diff-Only Online | Risky install/build hooks in `package.json`, Rust `build.rs`, and Python `setup.py`; `.vscode/tasks.json` (`"runOn": "folderOpen"`) and `.devcontainer/devcontainer.json` payloads; `Dockerfile`/`Containerfile` security (`RUN curl \| sh`, plaintext `ADD http://`, unpinned `:latest`/untagged `FROM`, hardcoded `ENV`/`ARG` secrets); lockfile tampering (`--extra-index-url` in `requirements*.txt`, unexpected/HTTP hosts in `package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `uv.lock`, and `poetry.lock`, insecure `http://`/`git://` sources in `Cargo.toml`/`Cargo.lock`); offline typosquatting detection against popular npm/PyPI/crates.io packages (`High`); plus diff-only registry metadata checks for brand-new packages (`< 14 days`, `Medium`), freshly published versions (`< 48 hours` cooldown, `Medium`), npm `0.0.1-security` takedown stubs (`Critical`/`MALWARE`), yanked PyPI/crates.io releases (`Medium`/`High`/`Critical`), npm Sigstore/OIDC provenance drops (`High`), and dangerous or newly introduced npm `preinstall`/`install`/`postinstall` hooks (`Medium`/`High`/`Critical`). |
 | **Recent & Exploited CVE / Malware Audit** | Online (skippable via `--offline`) | Known vulnerabilities and active supply-chain malware across Rust, JS/TS, Python, Go, and GitHub Actions workflows via OSV (`querybatch` + `/v1/vulns/{id}` hydration), elevating OpenSSF Malicious Packages (`MAL-*` -> **`MALWARE`**, `Critical`), **CISA KEV** (`KEV`, `Critical`), **FIRST EPSS** (`EPSS`, `High+` at `>= 50%` probability), and **`RECENT`** 1-day urgency tags (`High+`) plus earliest fixed versions. |
 
 ### Supported Ecosystems & Configs
@@ -88,6 +88,9 @@ Install via Homebrew (macOS/Linux, no Rust required), Cargo (`crates.io` or `car
 ```bash
 # Install via Homebrew (macOS & Linux)
 brew install adambernier/tap/aegis-ci
+
+# Scaffold .github/workflows/aegis.yml + .aegis.toml in any repository
+aegis-ci init
 
 # Install from crates.io (Rust 1.85+)
 cargo install aegis-ci
@@ -147,10 +150,14 @@ aegis-ci scan [PATH] \
   --no-suppressions \
   --show-suppressed
 
-# Scan only newly introduced threats and newly added dependencies in a git diff
-aegis-ci diff origin/main...HEAD --policy-from-base --new-package-days 14
+# Scan only newly introduced threats and newly added/upgraded dependencies in a git diff
+aegis-ci diff origin/main...HEAD --policy-from-base --new-package-days 14 --new-version-hours 48
 aegis-ci diff --staged                     # pre-commit hook mode
 aegis-ci diff                              # working tree + untracked files vs HEAD
+
+# Scaffold .github/workflows/aegis.yml and .aegis.toml (or print global agent hook config)
+aegis-ci init [PATH] [--dry-run] [--with-event-guard] [--force]
+aegis-ci init --print-hook claude|gemini|cursor
 
 # Scan GitHub PR/issue/comment metadata (defaults to $GITHUB_EVENT_PATH) or stdin
 aegis-ci event --event-json "$GITHUB_EVENT_PATH" --event-name pull_request
@@ -184,6 +191,7 @@ fail_on = "high"
 recent_days = 30
 epss_threshold = 0.50
 new_package_days = 14
+new_version_hours = 48
 exclude = ["tests/fixtures/adversarial"]
 
 [rules]
@@ -215,7 +223,7 @@ By default (`scan-mode: auto`, `scan-event: auto`, `scan-repo: auto`):
 - On **`pull_request`**: runs **diff-only mode** (`aegis-ci diff --policy-from-base`) with zero legacy backlog noise **and** scans the PR title, body, and branch name for prompt injections / hidden Unicode.
 - On **`push` / `schedule`**: runs a full-repo `aegis-ci scan` to catch brand-new 1-day CVEs and CISA KEVs.
 - On **`issues` / `issue_comment` / `discussion`**: scans untrusted metadata automatically without needing `actions/checkout`.
-- When `fail-on`, `recent-days`, `epss-threshold`, `new-package-days`, or `timeout` inputs are omitted, `action.yml` defers to `.aegis.toml` (falling back to built-in defaults).
+- When `fail-on`, `recent-days`, `epss-threshold`, `new-package-days`, `new-version-hours`, or `timeout` inputs are omitted, `action.yml` defers to `.aegis.toml` (falling back to built-in defaults).
 
 ### Pull Request Gate + Daily 1-Day CVE Watchdog
 

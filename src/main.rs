@@ -11,13 +11,15 @@ use aegis_ci::checks::cve::{
 };
 use aegis_ci::checks::event::{load_event_json, scan_github_event, scan_text};
 use aegis_ci::checks::package_age::{
-    DEFAULT_CRATES_IO_URL, DEFAULT_NEW_PACKAGE_DAYS, DEFAULT_NPM_REGISTRY_URL, DEFAULT_PYPI_URL,
-    PackageAgeConfig, audit_new_packages,
+    DEFAULT_CRATES_IO_URL, DEFAULT_NEW_PACKAGE_DAYS, DEFAULT_NEW_VERSION_HOURS,
+    DEFAULT_NPM_REGISTRY_URL, DEFAULT_PYPI_URL, PackageAgeConfig, audit_diff_packages,
+    check_typosquatting,
 };
 use aegis_ci::checks::run_offline_checks;
 use aegis_ci::finding::{OutputFormat, ScanReport, Severity};
 use aegis_ci::git_diff::{load_base_policy, resolve_diff, run_local_diff_checks};
 use aegis_ci::hook::{HookAgent, HookConfig, evaluate_hook_payload};
+use aegis_ci::init::{InitOptions, hook_snippet, render_init_summary, run_init as execute_init};
 use aegis_ci::inventory::{extract_inventory, has_inventory_files};
 use aegis_ci::policy::{
     DEFAULT_POLICY_FILENAME, Policy, compute_expiry_date, filter_rules, generate_baseline_toml,
@@ -58,6 +60,8 @@ enum Command {
     Rules(RulesArgs),
     /// Generate expiring [[suppress]] entries in .aegis.toml for pre-existing repository findings
     Baseline(BaselineArgs),
+    /// Scaffold .github/workflows/aegis.yml and .aegis.toml for a repository
+    Init(InitArgs),
 }
 
 #[derive(Debug, Args)]
@@ -172,6 +176,10 @@ struct DiffArgs {
     /// Warn on newly added npm/PyPI/crates.io packages younger than this many days (0 disables; default: 14, or .aegis.toml)
     #[arg(long)]
     new_package_days: Option<u64>,
+
+    /// Warn on newly added or upgraded npm/PyPI/crates.io versions published within this many hours (0 disables; default: 48, or .aegis.toml)
+    #[arg(long)]
+    new_version_hours: Option<u64>,
 
     /// Per-request network timeout in seconds (default: 10, or .aegis.toml)
     #[arg(long)]
@@ -363,6 +371,41 @@ struct BaselineArgs {
     no_config: bool,
 }
 
+#[derive(Debug, Args)]
+struct InitArgs {
+    /// Target repository directory (defaults to current directory)
+    #[arg(default_value = ".")]
+    path: PathBuf,
+
+    /// Overwrite existing .github/workflows/aegis.yml or .aegis.toml files
+    #[arg(long)]
+    force: bool,
+
+    /// Preview files that would be created without writing anything to disk
+    #[arg(long)]
+    dry_run: bool,
+
+    /// Skip generating .github/workflows/aegis.yml
+    #[arg(long)]
+    no_workflow: bool,
+
+    /// Skip generating .aegis.toml
+    #[arg(long)]
+    no_policy: bool,
+
+    /// Also generate .github/workflows/aegis-events.yml for least-privilege issue/comment prompt-injection guarding
+    #[arg(long)]
+    with_event_guard: bool,
+
+    /// Action ref for adambernier/aegis-ci in the generated workflow (defaults to v<version>)
+    #[arg(long)]
+    action_ref: Option<String>,
+
+    /// Print the global local-agent hook config snippet (claude|gemini|cursor) without writing files
+    #[arg(long, value_enum)]
+    print_hook: Option<HookAgent>,
+}
+
 #[tokio::main]
 async fn main() -> ExitCode {
     let cli = Cli::parse();
@@ -373,6 +416,7 @@ async fn main() -> ExitCode {
         Command::Hook(args) => run_hook(args),
         Command::Rules(args) => run_rules(args),
         Command::Baseline(args) => run_baseline(args).await,
+        Command::Init(args) => run_init(args),
     }
 }
 
@@ -594,6 +638,10 @@ async fn run_diff(args: DiffArgs) -> ExitCode {
         .new_package_days
         .or(policy.scan.new_package_days)
         .unwrap_or(DEFAULT_NEW_PACKAGE_DAYS);
+    let new_version_hours = args
+        .new_version_hours
+        .or(policy.scan.new_version_hours)
+        .unwrap_or(DEFAULT_NEW_VERSION_HOURS);
     let timeout_secs = args
         .timeout
         .or(policy.scan.timeout)
@@ -616,6 +664,9 @@ async fn run_diff(args: DiffArgs) -> ExitCode {
     report.warnings.extend(resolve_warnings);
     report.warnings.extend(local_res.warnings);
     report.findings.extend(local_res.findings);
+    report
+        .findings
+        .extend(check_typosquatting(&local_res.added_packages));
 
     if args.policy_from_base && local_res.policy_file_modified {
         let short_base = &resolved.base_sha[..resolved.base_sha.len().min(8)];
@@ -626,8 +677,9 @@ async fn run_diff(args: DiffArgs) -> ExitCode {
 
     let mut network_errors: usize = 0;
     let run_cve_audit = !offline && !local_res.new_components.is_empty();
-    let run_age_audit = !offline && new_package_days > 0 && !local_res.added_packages.is_empty();
-    if run_cve_audit || run_age_audit {
+    let run_registry_audit =
+        !offline && (!local_res.added_packages.is_empty() || !local_res.new_components.is_empty());
+    if run_cve_audit || run_registry_audit {
         let timeout = Duration::from_secs(timeout_secs);
         let cve_config = CveConfig {
             osv_base_url: env::var("AEGIS_OSV_URL")
@@ -648,6 +700,7 @@ async fn run_diff(args: DiffArgs) -> ExitCode {
             pypi_url: resolve_optional_url("AEGIS_PYPI_URL", DEFAULT_PYPI_URL),
             crates_io_url: resolve_optional_url("AEGIS_CRATES_IO_URL", DEFAULT_CRATES_IO_URL),
             min_age_days: new_package_days,
+            min_version_age_hours: new_version_hours,
             timeout,
             ..PackageAgeConfig::default()
         };
@@ -677,11 +730,16 @@ async fn run_diff(args: DiffArgs) -> ExitCode {
                 };
 
                 let age_fut = async {
-                    if !run_age_audit {
+                    if !run_registry_audit {
                         return (Vec::new(), Vec::new(), 0usize);
                     }
-                    let age_res =
-                        audit_new_packages(&client, &local_res.added_packages, &age_config).await;
+                    let age_res = audit_diff_packages(
+                        &client,
+                        &local_res.added_packages,
+                        &local_res.new_components,
+                        &age_config,
+                    )
+                    .await;
                     (age_res.findings, age_res.warnings, age_res.network_errors)
                 };
 
@@ -1240,6 +1298,41 @@ fn resolve_epss_threshold(cli: Option<f64>, policy: Option<f64>) -> Result<f64, 
 
 fn resolve_epss_url() -> Option<String> {
     resolve_optional_url("AEGIS_EPSS_URL", DEFAULT_FIRST_EPSS_URL)
+}
+
+fn run_init(args: InitArgs) -> ExitCode {
+    if let Some(agent) = args.print_hook {
+        let (target_path, snippet) = hook_snippet(agent);
+        println!("# Add to {target_path} (global hook config — keep outside target repos):");
+        println!("{snippet}");
+        return ExitCode::from(EXIT_OK);
+    }
+
+    if args.no_workflow && args.no_policy {
+        eprintln!("aegis-ci error: --no-workflow and --no-policy cannot both be set");
+        return ExitCode::from(EXIT_ERROR);
+    }
+
+    let options = InitOptions {
+        path: args.path,
+        force: args.force,
+        dry_run: args.dry_run,
+        write_workflow: !args.no_workflow,
+        write_policy: !args.no_policy,
+        with_event_guard: args.with_event_guard,
+        action_ref: args.action_ref,
+    };
+
+    match execute_init(&options) {
+        Ok(result) => {
+            print!("{}", render_init_summary(&result, args.dry_run));
+            ExitCode::from(EXIT_OK)
+        }
+        Err(err) => {
+            eprintln!("aegis-ci error: {err}");
+            ExitCode::from(EXIT_ERROR)
+        }
+    }
 }
 
 fn resolve_optional_url(env_var: &str, default_url: &str) -> Option<String> {

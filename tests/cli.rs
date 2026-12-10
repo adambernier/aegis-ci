@@ -515,3 +515,77 @@ fn baseline_subcommand_writes_expiring_suppressions_and_silences_subsequent_scan
     let after_out = String::from_utf8(after.stdout).unwrap();
     assert!(after_out.contains("0 findings (1 suppressed"));
 }
+
+#[test]
+fn init_subcommand_scaffolds_files_respects_flags_and_scans_cleanly() {
+    let dir = TempDir::new().expect("tempdir");
+    fs::write(dir.path().join("package.json"), r#"{"name":"demo"}"#).unwrap();
+    fs::write(dir.path().join("CLAUDE.md"), "# Project conventions\n").unwrap();
+
+    // --dry-run prints preview without creating files
+    let dry = bin()
+        .args(["init", "--dry-run"])
+        .arg(dir.path())
+        .output()
+        .expect("run init --dry-run");
+    assert_eq!(dry.status.code(), Some(0));
+    let dry_stdout = String::from_utf8(dry.stdout).unwrap();
+    assert!(dry_stdout.contains("[would create] .github/workflows/aegis.yml"));
+    assert!(dry_stdout.contains("[would create] .aegis.toml"));
+    assert!(dry_stdout.contains("Detected ecosystems: Node.js"));
+    assert!(dry_stdout.contains("Detected AI configs: CLAUDE.md"));
+    assert!(!dir.path().join(".aegis.toml").exists());
+
+    // Real init writes both files
+    let created = bin()
+        .args(["init"])
+        .arg(dir.path())
+        .output()
+        .expect("run init");
+    assert_eq!(created.status.code(), Some(0));
+    assert!(dir.path().join(".github/workflows/aegis.yml").is_file());
+    assert!(dir.path().join(".aegis.toml").is_file());
+
+    // The newly initialized repository must pass `aegis-ci scan --offline` at default --fail-on high
+    let scan = bin()
+        .args(["scan", "--offline"])
+        .arg(dir.path())
+        .output()
+        .expect("scan initialized repo");
+    assert_eq!(
+        scan.status.code(),
+        Some(0),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&scan.stdout),
+        String::from_utf8_lossy(&scan.stderr)
+    );
+
+    // Second init without --force skips existing files
+    let skipped = bin()
+        .args(["init"])
+        .arg(dir.path())
+        .output()
+        .expect("run second init");
+    assert_eq!(skipped.status.code(), Some(0));
+    let skipped_stdout = String::from_utf8(skipped.stdout).unwrap();
+    assert!(skipped_stdout.contains("[skipped (exists)] .github/workflows/aegis.yml"));
+    assert!(skipped_stdout.contains("[skipped (exists)] .aegis.toml"));
+
+    // --print-hook prints valid JSON snippet without requiring a directory
+    let hook = bin()
+        .args(["init", "--print-hook", "claude"])
+        .output()
+        .expect("run init --print-hook");
+    assert_eq!(hook.status.code(), Some(0));
+    let hook_stdout = String::from_utf8(hook.stdout).unwrap();
+    assert!(hook_stdout.contains("~/.claude/settings.json"));
+    assert!(hook_stdout.contains("aegis-ci hook claude"));
+
+    // Setting both --no-workflow and --no-policy exits with code 2
+    let err = bin()
+        .args(["init", "--no-workflow", "--no-policy"])
+        .arg(dir.path())
+        .output()
+        .expect("run invalid init");
+    assert_eq!(err.status.code(), Some(2));
+}
