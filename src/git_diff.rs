@@ -10,7 +10,10 @@ use crate::checks::run_offline_checks_on_content;
 use crate::finding::Finding;
 use crate::inventory::{Component, Ecosystem, extract_inventory_from_contents, is_inventory_path};
 use crate::policy::{DEFAULT_POLICY_FILENAME, Policy, PolicyError};
-use crate::walk::{DEFAULT_BINARY_SNIFF_BYTES, DEFAULT_MAX_FILE_SIZE, matches_path_prefix};
+use crate::walk::{
+    DEFAULT_BINARY_SNIFF_BYTES, DEFAULT_MAX_FILE_SIZE, has_binary_extension, is_binary_bytes,
+    matches_path_prefix,
+};
 
 /// Well-known SHA-1 of Git's empty tree object, used when diffing against an unborn `HEAD`.
 const EMPTY_TREE_SHA: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
@@ -226,7 +229,10 @@ pub fn run_local_diff_checks(
             }
         };
 
-        if head_bytes.len() as u64 > DEFAULT_MAX_FILE_SIZE || is_binary_slice(&head_bytes) {
+        if has_binary_extension(Path::new(&file.path))
+            || head_bytes.len() as u64 > DEFAULT_MAX_FILE_SIZE
+            || is_binary_slice(&head_bytes)
+        {
             continue;
         }
 
@@ -648,7 +654,7 @@ fn run_git_bytes(repo_root: &Path, args: &[&str]) -> Result<Vec<u8>, GitDiffErro
 
 fn is_binary_slice(bytes: &[u8]) -> bool {
     let end = bytes.len().min(DEFAULT_BINARY_SNIFF_BYTES);
-    bytes[..end].contains(&0)
+    is_binary_bytes(&bytes[..end])
 }
 
 fn file_name(rel_path: &str) -> &str {

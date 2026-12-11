@@ -253,9 +253,19 @@ fn scan_line_mixed_script_homoglyphs(
             i += 1;
             continue;
         }
-        let start = i;
+        let mut start = i;
         while i < chars.len() && chars[i].is_alphanumeric() {
             i += 1;
+        }
+        // In string literals (JSON/JS/TS/Python i18n files), backslash escapes like
+        // `\nПосле` or `\bгенеральный` sit right before non-Latin words. Strip the
+        // single ASCII escape letter so pure Cyrillic/Greek text is not misread as mixed-script.
+        if start > 0
+            && is_unescaped_backslash(chars, start - 1)
+            && matches!(chars[start], 'n' | 'r' | 't' | 'b' | 'f' | 'v' | 'a')
+            && start + 1 < i
+        {
+            start += 1;
         }
         let token = &chars[start..i];
 
@@ -489,6 +499,19 @@ fn suspicious_invisible_name(ch: char) -> Option<&'static str> {
     }
 }
 
+fn is_unescaped_backslash(chars: &[char], idx: usize) -> bool {
+    if chars.get(idx) != Some(&'\\') {
+        return false;
+    }
+    let mut backslashes = 1usize;
+    let mut cur = idx;
+    while cur > 0 && chars[cur - 1] == '\\' {
+        backslashes += 1;
+        cur -= 1;
+    }
+    backslashes % 2 == 1
+}
+
 fn is_benign_joiner_context(chars: &[char], idx: usize) -> bool {
     let prev = idx.checked_sub(1).and_then(|i| chars.get(i)).copied();
     let next = chars.get(idx + 1).copied();
@@ -497,8 +520,12 @@ fn is_benign_joiner_context(chars: &[char], idx: usize) -> bool {
         (Some(p), Some(n)) => {
             (is_emoji_or_pictograph(p) && is_emoji_or_pictograph(n))
                 || (is_joiner_script(p) && is_joiner_script(n))
+                || (is_joiner_script(p) && !n.is_ascii_alphanumeric())
+                || (is_joiner_script(n) && !p.is_ascii_alphanumeric())
         }
-        _ => false,
+        (Some(p), None) => is_joiner_script(p),
+        (None, Some(n)) => is_joiner_script(n),
+        (None, None) => false,
     }
 }
 
@@ -624,5 +651,23 @@ mod tests {
         // Pure Cyrillic, pure Greek, pure ASCII, and underscore-separated Greek math -> 0 findings
         let benign = "let greeting = \"Привет мир\";\nlet city = \"Αθήνα\";\nlet α_max = 1.0;\n";
         assert!(scan_content("src/i18n.rs", benign).is_empty());
+
+        // Backslash escape sequences right before Cyrillic words (e.g. JSON/JS i18n strings) -> 0 findings
+        let escaped_i18n = r#"{"msg": "Строка 1\nПосле обновления\tОткройте\bгенеральный"}"#;
+        assert!(scan_content("src/i18n/ru.json", escaped_i18n).is_empty());
+
+        // Real homoglyph right after `\n` must still be caught
+        let escaped_spoof = "{\"msg\": \"line1\\n\u{0435}xample\"}";
+        assert_eq!(scan_content("src/i18n/ru.json", escaped_spoof).len(), 1);
+    }
+
+    #[test]
+    fn allows_linguistic_zwnj_adjacent_to_bengali_and_persian_punctuation() {
+        let bengali_md = "**বাংলা\u{200C}** পাঠ্য এবং فارسی\u{200C}!\n";
+        assert!(scan_content("i18n/bn/README.md", bengali_md).is_empty());
+
+        // ZWNJ between ASCII letters is still suspicious
+        let ascii_zwnj = "let foo\u{200C}bar = 1;\n";
+        assert_eq!(scan_content("src/lib.rs", ascii_zwnj).len(), 1);
     }
 }

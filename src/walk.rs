@@ -138,6 +138,11 @@ fn inspect_file(
         return;
     }
 
+    if has_binary_extension(path) {
+        result.skipped_binary += 1;
+        return;
+    }
+
     match is_binary_file(path, opts.binary_sniff_bytes) {
         Ok(true) => {
             result.skipped_binary += 1;
@@ -157,11 +162,104 @@ fn inspect_file(
     }
 }
 
+/// Known binary document, media, font, archive, model-weight, and compiled file extensions.
+/// Some formats (notably PDF and Adobe Illustrator) start with pure ASCII headers (`%PDF-`)
+/// and otherwise slip past initial-chunk NUL-byte sniffing.
+pub fn has_binary_extension(path: &Path) -> bool {
+    let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
+        return false;
+    };
+    matches!(
+        ext.to_ascii_lowercase().as_str(),
+        "pdf"
+            | "ai"
+            | "eps"
+            | "psd"
+            | "png"
+            | "jpg"
+            | "jpeg"
+            | "gif"
+            | "webp"
+            | "ico"
+            | "bmp"
+            | "tiff"
+            | "tif"
+            | "avif"
+            | "heic"
+            | "mp3"
+            | "mp4"
+            | "wav"
+            | "ogg"
+            | "flac"
+            | "webm"
+            | "mov"
+            | "avi"
+            | "mkv"
+            | "woff"
+            | "woff2"
+            | "ttf"
+            | "otf"
+            | "eot"
+            | "zip"
+            | "gz"
+            | "tgz"
+            | "bz2"
+            | "xz"
+            | "zst"
+            | "7z"
+            | "rar"
+            | "tar"
+            | "jar"
+            | "war"
+            | "ear"
+            | "class"
+            | "pyc"
+            | "pyo"
+            | "so"
+            | "dylib"
+            | "dll"
+            | "exe"
+            | "bin"
+            | "o"
+            | "a"
+            | "lib"
+            | "wasm"
+            | "sqlite"
+            | "sqlite3"
+            | "db"
+            | "parquet"
+            | "arrow"
+            | "feather"
+            | "pickle"
+            | "pkl"
+            | "pt"
+            | "pth"
+            | "onnx"
+            | "safetensors"
+            | "gguf"
+            | "docx"
+            | "xlsx"
+            | "pptx"
+            | "odt"
+            | "ods"
+            | "odp"
+            | "dmg"
+            | "deb"
+            | "rpm"
+            | "apk"
+            | "ipa"
+    )
+}
+
+pub fn is_binary_bytes(bytes: &[u8]) -> bool {
+    bytes.contains(&0) || bytes.starts_with(b"%PDF-")
+}
+
 fn is_binary_file(path: &Path, sniff_bytes: usize) -> std::io::Result<bool> {
     let file = File::open(path)?;
     let mut buf = Vec::with_capacity(sniff_bytes.min(8192));
     file.take(sniff_bytes as u64).read_to_end(&mut buf)?;
-    Ok(buf.contains(&0))
+    Ok(is_binary_bytes(&buf))
 }
 
 pub fn matches_path_prefix(rel_path: &str, raw_pattern: &str) -> bool {
@@ -216,6 +314,7 @@ mod tests {
         fs::write(root.join(".git/config"), "[core]\n").unwrap();
 
         fs::write(root.join("image.bin"), [0x89, 0x50, 0x4E, 0x47, 0x00, 0x01]).unwrap();
+        fs::write(root.join("doc.pdf"), b"%PDF-1.7\n1 0 obj\n<<>>\nendobj\n").unwrap();
         fs::write(root.join("big.txt"), "a".repeat(256)).unwrap();
 
         fs::create_dir_all(root.join("excluded/sub")).unwrap();
@@ -238,7 +337,7 @@ mod tests {
                 "README.md",
             ]
         );
-        assert_eq!(res.skipped_binary, 1);
+        assert_eq!(res.skipped_binary, 2);
         assert_eq!(res.skipped_too_large, 1);
         assert!(res.warnings.is_empty());
     }
