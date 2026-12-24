@@ -11,7 +11,7 @@ COPY src ./src
 RUN cargo build --release --locked \
     && strip /src/target/release/aegis-ci
 
-FROM alpine:3.21
+FROM alpine:3.25
 
 LABEL org.opencontainers.image.title="aegis-ci" \
       org.opencontainers.image.description="Fast single-binary Rust security scanner defending open-source repositories against AI-era threats and 1-day CVEs" \
